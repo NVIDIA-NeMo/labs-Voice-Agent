@@ -935,6 +935,7 @@ def build_text_aggregator(config: DictConfig) -> Optional[SimpleSegmentedTextAgg
     if not config.get("use_text_aggregator", True):
         return None
     return SimpleSegmentedTextAggregator(
+        first_segment_words=config.get("first_segment_words"),
         punctuation_marks=config.get("extra_separator", None),
         ignore_marks=config.get("ignore_strings", None),
         min_sentence_length=config.get("min_sentence_length", 5),

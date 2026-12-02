@@ -158,6 +158,7 @@ class SimpleSegmentedTextAggregator(SimpleTextAggregator):
         ignore_marks: str | list[str] = "*",
         min_sentence_length: int = 0,
         use_legacy_eos_detection: bool = False,
+        first_segment_words: Optional[int] = None,
         **kwargs,
     ):
         """
@@ -166,9 +167,14 @@ class SimpleSegmentedTextAggregator(SimpleTextAggregator):
             ignore_marks: The strings to ignore in the text (e.g., "*").
             min_sentence_length: The minimum length of a sentence to be considered.
             use_legacy_eos_detection: Whether to use the legacy EOS detection from pipecat.
+            first_segment_words: Optional complete-word limit for the opening segment.
             **kwargs: Additional arguments to pass to the SimpleTextAggregator constructor.
         """
         super().__init__(**kwargs)
+        if first_segment_words is not None and (type(first_segment_words) is not int or first_segment_words < 1):
+            raise ValueError("first_segment_words must be a positive integer or null")
+        self._first_segment_words = first_segment_words
+        self._opening_segment = True
         self._use_legacy_eos_detection = use_legacy_eos_detection
         self._min_sentence_length = min_sentence_length
         self._ignore_marks = set(["*"] if ignore_marks is None else set(ignore_marks))
@@ -222,6 +228,18 @@ class SimpleSegmentedTextAggregator(SimpleTextAggregator):
                 return idx + 1 + offset
         return None
 
+    async def flush(self):
+        self._opening_segment = True
+        return await super().flush()
+
+    async def reset(self):
+        self._opening_segment = True
+        await super().reset()
+
+    async def handle_interruption(self):
+        self._opening_segment = True
+        await super().handle_interruption()
+
     async def aggregate(self, text: str) -> AsyncIterator[Aggregation]:
         """Aggregate the input text and return the first complete sentence in the text.
 
@@ -241,6 +259,20 @@ class SimpleSegmentedTextAggregator(SimpleTextAggregator):
             # we use match_endofsentence to find the end of the sentence
             eos_end_index = match_endofsentence(self._text)
 
+        if self._opening_segment and self._first_segment_words is not None:
+            # Wait for whitespace so a token fragment cannot split a spoken word.
+            for count, match in enumerate(re.finditer(r"\S+", self._text), start=1):
+                if (
+                    count >= self._first_segment_words
+                    and match.end() < len(self._text)
+                    and len(self._text[: match.end()].strip()) >= self._min_sentence_length
+                ):
+                    if not eos_end_index or len(self._text[:eos_end_index].strip()) < self._min_sentence_length:
+                        eos_end_index = match.end()
+                    else:
+                        eos_end_index = min(eos_end_index, match.end())
+                    break
+
         if eos_end_index:
             result = self._text[:eos_end_index]
             if len(result.strip()) < self._min_sentence_length:
@@ -257,4 +289,6 @@ class SimpleSegmentedTextAggregator(SimpleTextAggregator):
                 if ignore_mark in result:
                     logger.debug(f"Ignoring string: `{ignore_mark}` in result: `{result}`")
                     result = result.replace(ignore_mark, "")
+            if result.strip():
+                self._opening_segment = False
             yield Aggregation(text=result, type=AggregationType.SENTENCE)

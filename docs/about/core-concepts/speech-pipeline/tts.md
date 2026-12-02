@@ -92,7 +92,8 @@ The following keys apply to every local model:
 | `device` | factory | `cuda` | Torch device for the model. |
 | `think_tokens` | `BaseNemoTTSService` | `["<think>", "</think>"]` in all three sub-configs | Must be a list of exactly **two** strings (asserted at construction) or `null`. Text between them is never spoken. |
 | `ignore_strings` | `BaseNemoTTSService` and the aggregator | `["*", "<unk>"]` in `default.yaml` | Substrings stripped from the text before synthesis. The aggregator strips them too, falling back to `*` alone when the key is unset. |
-| `extra_separator` | `build_text_aggregator` | `[',', '\n', '.', '?', '!', ';']` in all three sub-configs | Punctuation that closes a chunk, so speech starts earlier. Setting it to `null` leaves the aggregator with no punctuation marks at all, so chunking then depends on `use_legacy_eos_detection`. |
+| `extra_separator` | `build_text_aggregator` | `[',', '\n', '.', '?', '!', ';']` in all three sub-configs | Punctuation that closes a chunk, so speech starts earlier. Set it to `null` to disable splitting on configured punctuation. |
+| `first_segment_words` | `build_text_aggregator` | `null` | Optional positive integer that limits the opening segment by word count. |
 | `use_text_aggregator` | `build_text_aggregator` | `true` | Set to `false` to drop the `LLMTextProcessor` stage entirely and let Pipecat's plain sentence splitting run. |
 | `min_sentence_length` | `build_text_aggregator` | `5` | Chunks shorter than this are held back and merged with the next text. |
 | `use_legacy_eos_detection` | `build_text_aggregator` | `false` | Fall back to Pipecat's `match_endofsentence` when this repository's punctuation search finds no chunk end. |
@@ -108,6 +109,15 @@ That aggregator is why `extra_separator` includes `,`. It emits a chunk at the l
 audio starts before the sentence is finished. Its period and comma heuristics avoid splitting on decimals
 (`3.14`), bullet numbering (`1.`), abbreviations (`e.g.`, `Dr.`), and times (`p.m.`).
 
+For example, set `first_segment_words: 4` in `tts_configs/magpie_tts_multilingual_357m.yaml` to send
+the opening segment to Magpie when whitespace follows the fourth word. If the segment is shorter than
+`min_sentence_length`, the aggregator waits for a word boundary that meets that minimum. If configured punctuation
+splits the text earlier, that split completes the opening segment. The rest of the response follows
+ordinary segmentation. A shorter opening can reduce time to the first audio frame. If that audio
+finishes playing before Magpie synthesizes the next segment, the listener hears a pause. Tune the
+word count with representative replies and your deployment GPU. The default, `null`, disables the
+word-count split.
+
 The aggregator respects your configured `extra_separator` list. It no longer adds periods and commas
 when you omit them. To disable comma splitting while retaining sentence punctuation, set the following
 in the selected TTS sub-configuration:
@@ -117,7 +127,7 @@ extra_separator: [".", "?", "!", ";", "\n"]
 ```
 
 The shipped separator lists still include commas, so their splitting behavior is unchanged.
-With `use_legacy_eos_detection: false`, setting `extra_separator: null` disables punctuation-based
+With `first_segment_words: null` and `use_legacy_eos_detection: false`, setting `extra_separator: null` disables punctuation-based
 splitting and leaves buffered text for the final flush.
 
 Pipecat silently ignores the aggregator when you pass it to the TTS service because it drops unknown

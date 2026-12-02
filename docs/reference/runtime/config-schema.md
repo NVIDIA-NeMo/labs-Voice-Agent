@@ -303,17 +303,16 @@ The `tts` block selects the text-to-speech (TTS) backend and configures its mode
 | `retry_backoff_secs` | float | `0.25` | `nvidia` service |
 
 Text segmentation keys, read by `build_text_aggregator` for the `LLMTextProcessor` placed upstream of TTS.
-Only `extra_separator` appears in the shipped YAML files — every `tts_configs/*.yaml` sets it to
-`[',', '\n', '.', '?', '!', ';']`, which the merged TTS config hands to `build_text_aggregator`. The other
-three are absent, so their defaults apply unless you add them. The aggregator respects the configured
-separator list without adding periods or commas. With `use_legacy_eos_detection: false`, omitting a
-separator disables splitting on it. Setting `extra_separator: null` disables punctuation-based splitting;
-buffered text is emitted on the final flush:
+The aggregator splits on the punctuation in `extra_separator`. Set `first_segment_words` to emit the
+opening segment after that many complete, whitespace-delimited words if punctuation has not split it
+earlier. Later segments use ordinary segmentation. With both keys set to `null` and
+`use_legacy_eos_detection: false`, the aggregator buffers text until the final flush.
 
 | Key | Type | Default |
 | --- | --- | --- |
 | `use_text_aggregator` | bool | `true` — false drops the processor from the pipeline entirely |
 | `extra_separator` | list or null | `null` in code, but every shipped `tts_configs/*.yaml` sets `[',', '\n', '.', '?', '!', ';']` — extra punctuation to split on for lower first-audio latency |
+| `first_segment_words` | positive integer or null | `null` (word-count splitting disabled) |
 | `min_sentence_length` | int | `5` |
 | `use_legacy_eos_detection` | bool | `false` |
 
