@@ -218,8 +218,10 @@ are `kokoro`, `fastpitch-hifigan`, and `magpie`. Refer to
 | `ignore_strings` | Tokens stripped before synthesis, for example `*` and `<unk>`. Also passed to the text aggregator. |
 | `main_model_id`, `sub_model_id` | From the sub-config: the checkpoint and the voice, for example `hexgrad/Kokoro-82M` with `af_heart`. |
 | `speed` | Speaking rate (Kokoro). |
+| `use_kv_cache` | Local Magpie decoder cache override. `null` preserves the checkpoint setting; `true` or `false` overrides it. |
+| `compile_model` | Local Magpie only. `false` by default; `true` compiles transformer forward passes on CUDA before warmup, increasing startup cost. |
 | `think_tokens` | Pair of markers whose enclosed span is skipped, so reasoning is never spoken. Set to `null` to think out loud. |
-| `extra_separator` | Extra punctuation used to chunk LLM output into shorter TTS segments, lowering time-to-first-audio. |
+| `extra_separator` | Configured punctuation used to chunk LLM output into TTS segments. Omit `,` to disable comma splitting; the aggregator does not add omitted separators. |
 | `use_text_aggregator` | Optional. Set false to drop the `LLMTextProcessor` and fall back to plain sentence splitting. `min_sentence_length` and `use_legacy_eos_detection` tune the aggregator. |
 
 ## The NIM Variant

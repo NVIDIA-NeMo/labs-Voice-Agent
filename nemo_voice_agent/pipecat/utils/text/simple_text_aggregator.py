@@ -181,12 +181,12 @@ class SimpleSegmentedTextAggregator(SimpleTextAggregator):
             punctuation_marks = list(set(punctuation_marks))
             if "." in punctuation_marks:
                 punctuation_marks.remove(".")
-            # put period at the end of the list to ensure it's the last punctuation mark to be matched
-            punctuation_marks += ["."]
+                # Match explicitly configured periods after other punctuation.
+                punctuation_marks += ["."]
             if "," in punctuation_marks:
                 punctuation_marks.remove(",")
-            # put comma at the end of the list to ensure it's the last punctuation mark to be matched
-            punctuation_marks += [","]
+                # Match explicitly configured commas last.
+                punctuation_marks += [","]
             self._punctuation_marks = punctuation_marks
         logger.debug(
             f"text aggregator initialized with punctuation marks: {self._punctuation_marks} "

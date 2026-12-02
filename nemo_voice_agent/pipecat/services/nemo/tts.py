@@ -838,6 +838,8 @@ class MagpieTTSService(BaseNemoTTSService):
         speaker: Speaker to use for the model (default: 'Sofia')
         apply_TN: Whether to apply text normalization (default: False)
         device: Device to run on (default: 'cuda')
+        use_kv_cache: Override decoder KV caching; None preserves the checkpoint setting.
+        compile_model: Compile the transformer forward passes on CUDA (default: False).
         **kwargs: Additional arguments passed to BaseNemoTTSService
     """
 
@@ -850,10 +852,20 @@ class MagpieTTSService(BaseNemoTTSService):
         speaker: str = "Sofia",
         apply_TN: bool = False,
         device: str = "cuda",
+        use_kv_cache: Optional[bool] = None,
+        compile_model: bool = False,
         **kwargs,
     ):
         if speaker not in self.SPEAKER_MAP:
             raise ValueError(f"Invalid speaker: {speaker}, must be one of {list(self.SPEAKER_MAP.keys())}")
+        if use_kv_cache is not None and not isinstance(use_kv_cache, bool):
+            raise ValueError("use_kv_cache must be true, false, or null")
+        if not isinstance(compile_model, bool):
+            raise ValueError("compile_model must be true or false")
+        if compile_model and torch.device(device).type != "cuda":
+            raise ValueError("Magpie compilation requires a CUDA device")
+        self._use_kv_cache = use_kv_cache
+        self._compile_model = compile_model
         self._language = language
         self._current_speaker = speaker
         self._apply_TN = apply_TN
@@ -868,9 +880,25 @@ class MagpieTTSService(BaseNemoTTSService):
             model = MagpieTTSModel.from_pretrained(self._model_name, map_location=torch.device(self._device))
         model.eval()
 
+        if self._use_kv_cache is not None:
+            model.use_kv_cache_for_inference = self._use_kv_cache
+        if self._compile_model:
+            # CUDA graph replay can overwrite NeMo's mutable KV cache tensors.
+            # Default Inductor compilation fuses kernels without graph replay.
+            model.decoder.forward = torch.compile(
+                model.decoder.forward, dynamic=True, options={"triton.cudagraphs": False}
+            )
+            if hasattr(model, "local_transformer"):
+                model.local_transformer.forward = torch.compile(
+                    model.local_transformer.forward, dynamic=True, options={"triton.cudagraphs": False}
+                )
+        logger.info(
+            f"Magpie inference: use_kv_cache={model.use_kv_cache_for_inference}, compile_model={self._compile_model}"
+        )
+
         text = "Warming up the Magpie TTS model, this will help the model to respond faster for later requests."
         with torch.no_grad():
-            _, _ = model.do_tts(
+            model.do_tts(
                 text,
                 language=self._language,
                 apply_TN=self._apply_TN,
@@ -973,6 +1001,8 @@ def get_tts_service_from_config(config: DictConfig, audio_logger: Optional[Audio
             language=config.get("language", "en"),
             speaker=config.get("speaker", "Sofia"),
             apply_TN=config.get("apply_TN", False),
+            use_kv_cache=config.get("use_kv_cache", None),
+            compile_model=config.get("compile_model", False),
             device=device,
             think_tokens=config.get("think_tokens", None),
             audio_logger=audio_logger,

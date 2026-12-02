@@ -7,7 +7,11 @@ language: "en"
 speaker: "Sofia"  # choices in ["Sofia", "Aria", "John", "Jason", "Leo"]
 apply_TN: false  # whether to apply text normalization
 device: "cuda"
-extra_separator:  # a list of additional punctuations to chunk LLM response into segments for faster TTS output, e.g., ",". Set to `null` to use default behavior 
+# Set true to reuse decoder keys/values, false to disable, or null to keep the checkpoint setting.
+use_kv_cache: null
+# Opt in to transformer compilation; adds startup cost. Benchmark warm latency on your GPU.
+compile_model: false
+extra_separator:  # Punctuation used to split LLM text into TTS segments. Set to null to disable punctuation-based splitting.
   - ','
   - '\n'
   - "."

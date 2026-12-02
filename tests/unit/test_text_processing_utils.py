@@ -103,6 +103,17 @@ def test_segmented_aggregator_waits_for_partial_decimal():
     assert aggregator._text == "The cost is 3."
 
 
+@pytest.mark.parametrize(
+    "punctuation,text",
+    [(".!?", "Hello there, how are you doing"), ("!?", "Hello there. How are you doing")],
+)
+def test_segmented_aggregator_respects_disabled_separators(punctuation, text):
+    """Sentence-only settings must not silently split text at commas or periods."""
+    aggregator = SimpleSegmentedTextAggregator(punctuation_marks=punctuation)
+    assert _collect_async(aggregator.aggregate(text)) == []
+    assert aggregator.text.text == text
+
+
 def test_segmented_aggregator_uses_legacy_eos_detection_when_enabled():
     """Legacy EOS detection is used only after the custom punctuation scanner finds no segment."""
     aggregator = SimpleSegmentedTextAggregator(

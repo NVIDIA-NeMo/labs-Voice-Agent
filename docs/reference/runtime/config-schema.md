@@ -291,6 +291,8 @@ The `tts` block selects the text-to-speech (TTS) backend and configures its mode
 | `language` | string | `"en"` | Magpie local; `"en-US"` for the `nvidia` service |
 | `speaker` | string | `"Sofia"` | Magpie local |
 | `apply_TN` | bool | `false` | Magpie local — text normalization |
+| `use_kv_cache` | bool or null | `null` | Magpie local — preserve the checkpoint's decoder cache setting; `true` or `false` overrides it |
+| `compile_model` | bool | `false` | Magpie local — compile transformer forward passes before warmup; requires CUDA and adds startup cost |
 | `think_tokens` | list or null | `null` | skip synthesis between the tokens, such as the `<think>` span |
 | `ignore_strings` | list or null | `null` | characters stripped before synthesis (shipped: `*` and `<unk>`) |
 | `server` | string | `"grpc.nvcf.nvidia.com:443"` | `nvidia` service |
@@ -303,7 +305,10 @@ The `tts` block selects the text-to-speech (TTS) backend and configures its mode
 Text segmentation keys, read by `build_text_aggregator` for the `LLMTextProcessor` placed upstream of TTS.
 Only `extra_separator` appears in the shipped YAML files — every `tts_configs/*.yaml` sets it to
 `[',', '\n', '.', '?', '!', ';']`, which the merged TTS config hands to `build_text_aggregator`. The other
-three are absent, so their defaults apply unless you add them:
+three are absent, so their defaults apply unless you add them. The aggregator respects the configured
+separator list without adding periods or commas. With `use_legacy_eos_detection: false`, omitting a
+separator disables splitting on it. Setting `extra_separator: null` disables punctuation-based splitting;
+buffered text is emitted on the final flush:
 
 | Key | Type | Default |
 | --- | --- | --- |
