@@ -127,7 +127,11 @@ def build_ws_transport(
 
 def build_stt(config_manager: ConfigManager, audio_logger: Optional[AudioLogger] = None) -> STTService:
     """Build the NeMo STT service from config."""
-    return get_stt_service_from_config(config_manager.server_config.stt, audio_logger)
+    return get_stt_service_from_config(
+        config_manager.server_config.stt,
+        audio_logger,
+        capture_speaker_timing=config_manager.server_config.turn_taking.get("multi_speaker_turns", False),
+    )
 
 
 def build_diar(config_manager: ConfigManager, audio_logger: Optional[AudioLogger] = None) -> Optional[NemoDiarService]:
@@ -160,6 +164,7 @@ def build_turn_taking(
     if config_manager.TURN_TAKING_TYPE != "nemo":
         return None
     return NeMoTurnTakingService(
+        multi_speaker_turns=config_manager.server_config.turn_taking.get("multi_speaker_turns", False),
         use_vad=use_vad,
         use_diar=use_diar,
         max_buffer_size=config_manager.TURN_TAKING_MAX_BUFFER_SIZE,

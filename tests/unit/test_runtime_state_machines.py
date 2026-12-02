@@ -84,6 +84,7 @@ def _bare_tts(**attrs):
 def _bare_stt(fake_model, *, has_turn_taking=False):
     """Construct NemoSTTService with a fake streaming ASR model."""
     service = NemoSTTService.__new__(NemoSTTService)
+    service._speaker_timing_enabled = False
     service._audio_logger = None
     service._audio_buffer = bytearray()
     service._audio_timestamps = []

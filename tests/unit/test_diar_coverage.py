@@ -30,6 +30,7 @@ from nemo_voice_agent.pipecat.services.nemo.diar import NemoDiarService, _DiarJo
 def _diar():
     service = NemoDiarService.__new__(NemoDiarService)
     service._params = SimpleNamespace(threshold=0.5, buffer_size=2, language=Language.EN_US)
+    service._next_row_sample = None
     service._current_speaker_id = None
     service._segment_id = None
     service._use_vad = True

@@ -51,7 +51,7 @@ transcripts, only speaker evidence. The turn-taking service turns that evidence 
    three, one burst per chunk. The frame carries the speaker index in `diar_result`. Its `segment_id`
    field holds the Pipecat `id` of the `VADUserStartedSpeakingFrame` that opened the segment. Each frame is
    one vote, not a label for a whole utterance.
-5. `NeMoTurnTakingService` collects the votes and chooses a tag when it emits a final or interim transcript.
+5. By default, `NeMoTurnTakingService` chooses one speaker tag per final or interim transcript.
    It uses only the evidence for that utterance and applies the following rules in order:
    - It picks the speaker with the most votes since the previous final transcript or suppressed backchannel
      in the same VAD segment. A tie goes to the speaker of the most recent vote.
@@ -74,7 +74,7 @@ Speaker evidence never crosses a VAD segment boundary. The following mechanisms 
   audio from the previous segment stays out of the new output window. The speaker cache is kept, so speaker
   numbering stays stable across turns.
 
-Because each transcript takes its tag from its own evidence, a second speaker who starts talking before the
+With the default voting rule, a second speaker who starts talking before the
 first speaker's `<EOU>` arrives adds only a few votes to the first speaker's utterance. That transcript keeps
 the first speaker's tag as long as the first speaker holds most of its votes. After the `<EOU>`, the second
 speaker's next transcript starts with fresh votes. A transcript can also arrive without a tag, for example
@@ -84,6 +84,24 @@ untagged instead of reusing a speaker from an earlier VAD segment.
 The stock system prompt in `default.yaml` tells the LLM to use speaker tags for speaker identification
 without echoing them. If you replace the system prompt, retain that instruction. For prompt configuration,
 refer to [Prompts](../../../build-voice-agents/configure/prompts.md).
+
+## Multiple Speakers in One Turn
+
+Use this experimental option when two people speak in sequence before the turn ends. In the shipped
+`default.yaml`, change `stt.model` to `nvidia/nemotron-speech-streaming-en-0.6b` and add
+`multi_speaker_turns: true` under `turn_taking`. Use 16 kHz mono input, the shipped 80 ms ASR chunks with
+`att_context_size: [70, 1]`, chunked `nvidia/Nemotron-3-Diarization`, and `turn_taking.type: nemo`.
+
+For each word, turn-taking locates the ASR chunk that emitted its first piece and checks nearby speaker
+votes on the input audio timeline. A speaker change adds a tag inside the final transcript. Both phrases reach the LLM in the same turn, as in this example.
+
+```text
+<speaker_0> Move the meeting to Thursday. <speaker_1> Friday works better.
+```
+
+Interim transcripts use the utterance vote. When timing evidence is missing, the final transcript also uses
+the voting rules above. If two people speak simultaneously, the ASR model still decodes a single audio
+mixture, so one voice can mask the other's words.
 
 ## Supported Models
 
@@ -298,13 +316,13 @@ The following limits come from the service implementation and the shipped diariz
 
 | Limit | Value | Why |
 | --- | --- | --- |
-| Speakers per Transcript | 1 | Each final or interim transcript carries at most one tag, chosen by the votes for that utterance. Overlapping speech within one utterance collapses to a single tag. |
+| Speakers per Transcript | 1 by default | With `multi_speaker_turns`, the final transcript can carry a tag at each speaker change. Interim transcripts use the utterance vote. |
 | Speakers per Conversation | 8 with the shipped model, 4 with a `4spk` model | The service reads the speaker count from the checkpoint (`sortformer_modules.n_spk`). The shipped `nvidia/Nemotron-3-Diarization` has 8 speakers, and the `4spk` checkpoints have 4. |
 | Evidence Boundary | VAD segment | Speaker evidence is cleared when a VAD segment starts or stops, and results from an ended segment are dropped. A transcript never takes its tag from an earlier VAD segment. |
 
 Consecutive transcripts can come from different speakers, including two transcripts in one VAD segment that
-an `<EOU>` token separates. This is the supported multi-speaker mode. Splitting a single transcript between
-two people is not supported.
+an `<EOU>` token separates. To label a handoff within one transcript, refer to
+[Multiple Speakers in One Turn](#multiple-speakers-in-one-turn).
 
 ## Accuracy Considerations
 

@@ -523,3 +523,32 @@ def test_diar_results_are_ignored_when_diarization_is_off():
     _say(service, "hello<EOU>")
 
     assert _finals(service) == ["hello"]
+
+
+def test_speaker_spans_follow_word_starts_across_split_pieces_and_late_votes():
+    service = _turn_taking(multi_speaker_turns=True)
+    segment = _start(service)
+    for text, sample in [(" Good", 1280), (" morn", 2560), ("ing,", 3840), (" Bob", 8960), ("!", 10240)]:
+        frame = InterimTranscriptionFrame(text, "", "now")
+        frame.metadata["nemo_emission_sample"] = sample
+        asyncio.run(service._handle_transcription(frame, DOWN))
+    for sample, speaker in [(640, 0), (1920, 0), (3200, 0), (8320, 1), (9600, 1), (10880, 1)]:
+        asyncio.run(
+            service._handle_diar_result(DiarResultFrame(speaker, segment_id=segment, audio_sample=sample), DOWN)
+        )
+    _stop(service)
+    assert _finals(service) == ["<speaker_0> Good morning, <speaker_1> Bob!"]
+    _start(service)
+    _say(service, "new segment<EOU>")
+    assert _finals(service)[-1] == "new segment"
+
+
+def test_speaker_spans_fall_back_to_majority_when_timing_is_missing():
+    service = _turn_taking(multi_speaker_turns=True)
+    segment = _start(service)
+    for sample, speaker in [(640, 1), (1920, 1), (3200, 0)]:
+        asyncio.run(
+            service._handle_diar_result(DiarResultFrame(speaker, segment_id=segment, audio_sample=sample), DOWN)
+        )
+    _say(service, "Good morning<EOU>")
+    assert _finals(service) == ["<speaker_1> Good morning"]
