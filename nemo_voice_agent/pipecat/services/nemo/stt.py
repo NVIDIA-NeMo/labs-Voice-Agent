@@ -93,6 +93,7 @@ class NemoSTTService(STTService):
         audio_logger: Optional[AudioLogger] = None,
         ignore_eou_eob: Optional[bool] = False,
         ttfs_p99_latency: Optional[float] = None,
+        capture_speaker_timing: bool = False,
         **kwargs,
     ):
         """Initialize the NeMo STT service.
@@ -137,8 +138,15 @@ class NemoSTTService(STTService):
 
         self._load_model()
 
-        self._bytes_per_buffer = int(
-            self._params.buffer_size * self._params.raw_audio_frame_len_in_secs * sample_rate * 2
+        self._received_samples = 0
+        self._bytes_per_buffer = int(params.buffer_size * params.raw_audio_frame_len_in_secs * sample_rate * 2)
+        # In this configuration one decode step covers one 80 ms encoder frame with one frame of look-ahead.
+        self._speaker_timing_enabled = (
+            capture_speaker_timing
+            and sample_rate == 16000
+            and self._bytes_per_buffer == 2 * round(sample_rate * 0.08)
+            and params.att_context_size == [70, 1]
+            and decoder_type == "rnnt"
         )
         self._audio_buffer = bytearray()
         self.user_is_speaking = False
@@ -171,6 +179,7 @@ class NemoSTTService(STTService):
         if isinstance(self._model, NemoStreamingASRService):
             logger.debug("Resetting state of the model")
             self._model.reset_state()
+        self._received_samples = 0
         self._audio_buffer = []
         self._audio_timestamps = []
         self.user_is_speaking = False
@@ -270,6 +279,13 @@ class NemoSTTService(STTService):
             is_final = False
             user_has_finished = False
             transcription = None
+            timed = self._speaker_timing_enabled and (
+                self._model_name.rsplit("/", 1)[-1].removesuffix(".nemo") == "nemotron-speech-streaming-en-0.6b"
+            )
+            if timed:
+                if audio_frame is not None and audio_frame.sample_rate == 16000 and audio_frame.num_channels == 1:
+                    audio_frame.metadata["nemo_audio_start_sample"] = self._received_samples
+                self._received_samples += len(audio) // 2
             self._audio_buffer.extend(audio)
             if audio_frame and hasattr(audio_frame, "timestamp"):
                 self._audio_timestamps.append(audio_frame.timestamp)
@@ -379,7 +395,7 @@ class NemoSTTService(STTService):
                 extra = {"finalized": is_final} if frame_type is TranscriptionFrame else {}
 
                 # Yield the frame instead of pushing it to avoid blocking
-                yield frame_type(
+                frame = frame_type(
                     transcription,
                     self._user_id,
                     time_now_iso8601(),
@@ -387,6 +403,12 @@ class NemoSTTService(STTService):
                     result={"text": transcription},
                     **extra,
                 )
+                if timed:
+                    # Midpoint of the encoder frame after removing the single right-context frame.
+                    chunk_end = self._received_samples - len(self._audio_buffer) // 2
+                    chunk_samples = self._bytes_per_buffer // 2
+                    frame.metadata["nemo_emission_sample"] = chunk_end - chunk_samples - chunk_samples // 2
+                yield frame
 
         except Exception as e:
             logger.error(f"Error in NeMo STT processing: {e}")
@@ -671,7 +693,9 @@ spoken and do not translate. Omit accidental repetitions."""
         yield STTSegmentDoneFrame()
 
 
-def get_stt_service_from_config(config: DictConfig, audio_logger: Optional[AudioLogger] = None) -> STTService:
+def get_stt_service_from_config(
+    config: DictConfig, audio_logger: Optional[AudioLogger] = None, *, capture_speaker_timing: bool = False
+) -> STTService:
     """Get the STT service from the config."""
     backend = config.type
     available_backends = ["nemo", "nemo_speechlm", "nvidia"]
@@ -693,6 +717,7 @@ def get_stt_service_from_config(config: DictConfig, audio_logger: Optional[Audio
             model=config.model,
             device=config.device,
             params=stt_params,
+            capture_speaker_timing=capture_speaker_timing,
             sample_rate=config.get("sample_rate", 16000),
             audio_passthrough=True,
             backend="legacy",

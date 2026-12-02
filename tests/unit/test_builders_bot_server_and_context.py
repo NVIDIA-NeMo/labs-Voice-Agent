@@ -119,7 +119,7 @@ def test_builder_factories_delegate_and_preserve_configuration(monkeypatch):
     monkeypatch.setattr(builders, "ProtobufFrameSerializer", lambda: "serializer")
     monkeypatch.setattr(builders, "SingleClientWebsocketServerParams", lambda **kwargs: SimpleNamespace(**kwargs))
     monkeypatch.setattr(builders, "SingleClientWebsocketServerTransport", lambda **kwargs: ("transport", kwargs))
-    monkeypatch.setattr(builders, "get_stt_service_from_config", lambda cfg, logger: ("stt", cfg, logger))
+    monkeypatch.setattr(builders, "get_stt_service_from_config", lambda cfg, logger, **options: ("stt", cfg, options))
     monkeypatch.setattr(builders, "get_tts_service_from_config", lambda cfg, logger: ("tts", cfg, logger))
     monkeypatch.setattr(builders, "get_llm_service_from_config", lambda cfg: ("llm", cfg))
 
@@ -133,7 +133,9 @@ def test_builder_factories_delegate_and_preserve_configuration(monkeypatch):
     assert params.audio_in_sample_rate == 8000
     assert params.audio_out_sample_rate == 24000
     assert params.audio_out_10ms_chunks == 7
-    assert builders.build_stt(config, "logger")[0] == "stt"
+    assert builders.build_stt(config, "logger")[2]["capture_speaker_timing"] is False
+    config.server_config.turn_taking["multi_speaker_turns"] = True
+    assert builders.build_stt(config, "logger")[2]["capture_speaker_timing"] is True
     assert builders.build_tts(config, "logger")[0] == "tts"
     assert builders.build_llm(config)[0] == "llm"
 

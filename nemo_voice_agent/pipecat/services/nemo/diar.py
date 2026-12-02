@@ -24,6 +24,7 @@ from pipecat.frames.frames import (
     EndFrame,
     ErrorFrame,
     Frame,
+    InputAudioRawFrame,
     StartFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
@@ -129,6 +130,9 @@ class NemoDiarService(STTService):
 
         self._vad_user_speaking = False
         self._audio_buffer = []
+        self._next_row_sample = None
+        self._next_input_sample = None
+        self._segment_has_audio = False
         self._current_speaker_id = None
         # ``id`` of the VADUserStartedSpeakingFrame that opened the current VAD segment. Every chunk and every
         # DiarResultFrame carries it, so a result is never applied outside the segment its audio came from.
@@ -318,13 +322,21 @@ class NemoDiarService(STTService):
                 # Chunked streaming returns one row per frame that no earlier result reported: each row is a vote.
                 windows = [row[None] for row in np.asarray(diar_result)]
             for window in windows:
+                if not self._is_current_segment(segment_id):
+                    return  # a VAD boundary can arrive while pushing the preceding row
+                sample = None
+                if self._next_row_sample is not None:
+                    sample = self._next_row_sample + self._model.samples_per_frame // 2
+                    self._next_row_sample += self._model.samples_per_frame
                 speaker_id = self._get_speaker_evidence(window)
                 if speaker_id is None:
                     continue
                 if speaker_id != self._current_speaker_id:
                     self._current_speaker_id = speaker_id
                     logger.debug(f"Diarization speaker changed to {speaker_id} in VAD segment {segment_id}")
-                await self.push_frame(DiarResultFrame(speaker_id, stream_id="default", segment_id=segment_id))
+                await self.push_frame(
+                    DiarResultFrame(speaker_id, stream_id="default", segment_id=segment_id, audio_sample=sample)
+                )
         except Exception as e:
             logger.error(f"Error handling diarization result: {e}")
             await self.push_frame(
@@ -346,6 +358,8 @@ class NemoDiarService(STTService):
                     self._has_generated_metrics = True  # prevent future metrics generation
 
                     if result.error is not None:
+                        if self._is_current_segment(result.segment_id):
+                            self._next_row_sample = None
                         # Handle error from background processing
                         logger.error(f"Error in NeMo Diarization processing: {result.error}")
                         await self.push_frame(
@@ -435,6 +449,8 @@ class NemoDiarService(STTService):
         # Update the segment state before the VAD frame is forwarded, so that no result from the previous segment
         # can be pushed downstream after it.
         if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._segment_has_audio = False
+            self._next_row_sample = None
             self._segment_id = frame.id
             self._vad_user_speaking = True
             self._audio_buffer = []
@@ -445,6 +461,15 @@ class NemoDiarService(STTService):
             self._audio_buffer = []
             self._current_speaker_id = None
             logger.debug(f"VADUserStoppedSpeakingFrame received, VAD segment {self._segment_id} ended")
+        elif isinstance(frame, InputAudioRawFrame) and self._vad_user_speaking and self._model.returns_new_rows_only:
+            start = frame.metadata.get("nemo_audio_start_sample")
+            if not self._segment_has_audio:
+                self._next_row_sample = start
+                self._segment_has_audio = True
+            elif start != self._next_input_sample:
+                # A dropped packet breaks the relation between model rows and the ASR input clock.
+                self._next_row_sample = None
+            self._next_input_sample = None if start is None else start + frame.num_frames
         await super().process_frame(frame, direction)
 
     def reset(self):
@@ -457,6 +482,8 @@ class NemoDiarService(STTService):
         self._current_speaker_id = None
         self._audio_buffer = []
         self._vad_user_speaking = not self._use_vad
+        self._next_row_sample = None
+        self._segment_has_audio = False
         self._model_reset_pending = True
         logger.debug("Diarization service reset complete")
 

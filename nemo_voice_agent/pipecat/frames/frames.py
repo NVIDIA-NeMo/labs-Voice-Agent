@@ -38,6 +38,7 @@ class DiarResultFrame(DataFrame):
     diar_result: np.ndarray | int
     stream_id: str = "default"
     segment_id: Optional[int] = None
+    audio_sample: Optional[int] = None  # center of a chunked prediction, on the streaming ASR input clock
 
 
 @dataclass

@@ -13,7 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 import time
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -57,6 +59,7 @@ class NeMoTurnTakingService(FrameProcessor):
         bot_stop_delay: Optional[float] = 0.5,
         audio_logger: Optional[AudioLogger] = None,
         can_create_user_frames: bool = True,
+        multi_speaker_turns: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -65,6 +68,9 @@ class NeMoTurnTakingService(FrameProcessor):
         self.language = language
         self.use_vad = use_vad
         self.use_diar = use_diar
+        self.multi_speaker_turns = multi_speaker_turns and use_diar
+        self._text_samples: list[tuple[int, int | None]] = []
+        self._diar_samples: list[tuple[int, int]] = []
         self.max_buffer_size = max_buffer_size
         self.can_create_user_frames = can_create_user_frames
 
@@ -237,6 +243,10 @@ class NeMoTurnTakingService(FrameProcessor):
     ):
         text_segment = frame.text
         if self._vad_user_speaking:
+            if self.multi_speaker_turns and text_segment:
+                self._text_samples.append(
+                    (len(self._user_speaking_buffer), frame.metadata.get("nemo_emission_sample"))
+                )
             self._user_speaking_buffer += text_segment
             logger.debug(f"Appending `{text_segment}` to user speaking buffer: `{self._user_speaking_buffer}`")
             has_eou = self._user_speaking_buffer.endswith(self.eou_string)
@@ -284,6 +294,7 @@ class NeMoTurnTakingService(FrameProcessor):
                         f"{self.eob_string} detected but ignored (bot NOT speaking): `{self._user_speaking_buffer}`"
                     )
                     self._user_speaking_buffer = self._user_speaking_buffer[: -len(self.eob_string)].strip()
+                    self._text_samples.clear()  # stripping the buffer invalidates its character offsets
                 # assume the last word is not completed
                 completed_words = self._user_speaking_buffer.strip().split()[:-1]
                 if len(completed_words) >= self.max_buffer_size:
@@ -347,6 +358,8 @@ class NeMoTurnTakingService(FrameProcessor):
         if self.use_diar and is_final:
             logger.debug(f"Speaker tag {speaker_id} from votes {dict(Counter(self._speaker_votes))}")
 
+        spans = self._format_speaker_spans(completed_text) if is_final and self.multi_speaker_turns else None
+
         if not self._have_sent_user_started_speaking:
             # if we haven't sent the user started speaking frame, we send it now
             # so that the bot can be interrupted and be ready to respond to the new user turn
@@ -356,7 +369,9 @@ class NeMoTurnTakingService(FrameProcessor):
         completed_text = completed_text.strip()
         completed_text = completed_text.replace(self.eou_string, "").replace(self.eob_string, "")
 
-        if speaker_id is not None:
+        if spans is not None:
+            completed_text = spans
+        elif speaker_id is not None:
             completed_text = f"<speaker_{speaker_id}> {completed_text}"
 
         frame_type = TranscriptionFrame if is_final else InterimTranscriptionFrame
@@ -370,14 +385,51 @@ class NeMoTurnTakingService(FrameProcessor):
         logger.debug(f"Pushing text frame: {text_frame}")
         await self.push_frame(text_frame, direction)
 
+    def _format_speaker_spans(self, text: str) -> str | None:
+        """Label words by the audio frame that emitted their first piece. Preserve ASR whitespace and punctuation."""
+        if not self._text_samples or len({speaker for _, speaker in self._diar_samples}) < 2:
+            return None
+        raw = self._user_speaking_buffer
+        start = len(raw) - len(raw.lstrip())
+        text = text.strip().removesuffix(self.eou_string).removesuffix(self.eob_string).rstrip()
+        if not raw.startswith(text, start):
+            return None
+
+        parts = []
+        previous_speaker = None
+        last = 0
+        for word in re.finditer(r"\S+", text):
+            piece = bisect_right(self._text_samples, start + word.start(), key=lambda entry: entry[0]) - 1
+            sample = self._text_samples[piece][1] if piece >= 0 else None
+            if sample is None:
+                return None
+            # Take the three closest active 80 ms rows within 320 ms. A single noisy frame cannot create a switch
+            # when its two neighbors agree. A gap without nearby speech falls back to the utterance vote.
+            i = bisect_left(self._diar_samples, sample, key=lambda entry: entry[0])
+            nearby = sorted(self._diar_samples[max(0, i - 3) : i + 3], key=lambda entry: abs(entry[0] - sample))
+            votes = [speaker for pos, speaker in nearby[:3] if abs(pos - sample) <= 5120]
+            if not votes:
+                return None
+            speaker = Counter(votes).most_common(1)[0][0]
+            if speaker != previous_speaker:
+                parts.extend([text[last : word.start()], f"<speaker_{speaker}> "])
+                last = word.start()
+                previous_speaker = speaker
+        parts.append(text[last:])
+        return "".join(parts)
+
     def _clear_utterance(self):
         """Drop the buffered text together with the speaker evidence collected for it."""
         self._user_speaking_buffer = ""
         self._speaker_votes = []
+        self._text_samples.clear()
+        self._diar_samples.clear()
 
     def _clear_speaker_state(self):
         """Forget all speaker evidence. Called when a VAD segment starts or ends, and on reset."""
         self._speaker_votes = []
+        self._text_samples.clear()
+        self._diar_samples.clear()
         self._segment_speaker_id = None
 
     def _utterance_speaker_id(self) -> Optional[int]:
@@ -514,5 +566,7 @@ class NeMoTurnTakingService(FrameProcessor):
         speaker_id = frame.diar_result
         if speaker_id != self._segment_speaker_id:
             logger.debug(f"Speaker changed from {self._segment_speaker_id} to {speaker_id}")
+        if self.multi_speaker_turns and frame.audio_sample is not None:
+            self._diar_samples.append((frame.audio_sample, speaker_id))
         self._speaker_votes.append(speaker_id)
         self._segment_speaker_id = speaker_id

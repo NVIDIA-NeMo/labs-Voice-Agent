@@ -122,7 +122,8 @@ def test_diar_service_pushes_one_vote_per_new_row_for_chunked_models():
     service = NemoDiarService.__new__(NemoDiarService)
     service._name = "diar-chunked-test"
     service._params = NeMoDiarInputParams(threshold=0.5)
-    service._model = SimpleNamespace(returns_new_rows_only=True)
+    service._next_row_sample = 2000
+    service._model = SimpleNamespace(returns_new_rows_only=True, samples_per_frame=1280)
     service._vad_user_speaking, service._segment_id, service._current_speaker_id = True, 7, None
     pushed = []
 
@@ -134,5 +135,5 @@ def test_diar_service_pushes_one_vote_per_new_row_for_chunked_models():
     rows[0, 2], rows[2, 5] = 0.9, 0.8  # row 1 is silence
     asyncio.run(service._handle_diarization_result(rows, 7))
     asyncio.run(service._handle_diarization_result(np.zeros((0, 8)), 7))  # no complete chunk yet
-    votes = [(f.diar_result, f.segment_id) for f in pushed if isinstance(f, DiarResultFrame)]
-    assert votes == [(2, 7), (5, 7)]
+    votes = [(f.diar_result, f.segment_id, f.audio_sample) for f in pushed if isinstance(f, DiarResultFrame)]
+    assert votes == [(2, 7, 2640), (5, 7, 5200)]
