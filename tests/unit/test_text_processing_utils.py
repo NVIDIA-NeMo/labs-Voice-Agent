@@ -103,6 +103,17 @@ def test_segmented_aggregator_waits_for_partial_decimal():
     assert aggregator._text == "The cost is 3."
 
 
+@pytest.mark.parametrize(
+    "punctuation,text",
+    [(".!?", "Hello there, how are you doing"), ("!?", "Hello there. How are you doing")],
+)
+def test_segmented_aggregator_respects_disabled_separators(punctuation, text):
+    """Sentence-only settings must not silently split text at commas or periods."""
+    aggregator = SimpleSegmentedTextAggregator(punctuation_marks=punctuation)
+    assert _collect_async(aggregator.aggregate(text)) == []
+    assert aggregator.text.text == text
+
+
 def test_segmented_aggregator_uses_legacy_eos_detection_when_enabled():
     """Legacy EOS detection is used only after the custom punctuation scanner finds no segment."""
     aggregator = SimpleSegmentedTextAggregator(
@@ -115,3 +126,36 @@ def test_segmented_aggregator_uses_legacy_eos_detection_when_enabled():
 
     assert [r.text for r in results] == ["Hello world!"]
     assert aggregator._text == " trailing"
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 2.5, "6"])
+def test_invalid_first_segment_words(limit):
+    with pytest.raises(ValueError, match="first_segment_words"):
+        SimpleSegmentedTextAggregator(first_segment_words=limit)
+
+
+def test_opening_word_limit_preserves_partial_words_and_only_splits_once():
+    async def run():
+        agg = SimpleSegmentedTextAggregator(first_segment_words=3)
+        assert not [item async for item in agg.aggregate("Total is $3.")]
+        assert not [item async for item in agg.aggregate("14")]
+        assert [item.text async for item in agg.aggregate(" for these tickets today.")] == ["Total is $3.14"]
+        assert (await agg.flush()).text == "for these tickets today."
+        assert [item.text async for item in agg.aggregate("Hello!")] == ["Hello!"]
+        assert not [item async for item in agg.aggregate("This phrase has several words ")]
+        await agg.handle_interruption()
+        assert [item.text async for item in agg.aggregate("A new opening arrives")] == ["A new opening"]
+        await agg.reset()
+        assert [item.text async for item in agg.aggregate("A new opening arrives")] == ["A new opening"]
+
+    asyncio.run(run())
+
+
+def test_empty_flush_rearms_opening_word_limit():
+    async def run():
+        agg = SimpleSegmentedTextAggregator(first_segment_words=2)
+        assert [item.text async for item in agg.aggregate("Hello!")] == ["Hello!"]
+        assert await agg.flush() is None
+        assert [item.text async for item in agg.aggregate("Good morning everyone")] == ["Good morning"]
+
+    asyncio.run(run())

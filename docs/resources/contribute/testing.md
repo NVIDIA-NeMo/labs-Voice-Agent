@@ -66,6 +66,85 @@ does not install. If `pytest` is missing, sync as the CI image does in `docker/D
 uv sync --all-extras --group test
 ```
 
+## Benchmark Local Magpie Synthesis
+
+Run `scripts/benchmark_magpie_tts.py` from the repository root with your installed runtime environment.
+The benchmark requires model weights and the dependencies used by `MagpieTTSService`.
+
+Use a local `.nemo` file with `--model` to compare the same checkpoint revision across runs.
+Record its upstream revision and file checksum alongside the results. Model IDs can resolve to different
+upstream revisions as checkpoints change. The JSON captures NeMo source provenance separately from
+installed distribution metadata, so you can identify an imported source checkout.
+
+The following command measures the checkpoint's own cache setting without compilation and saves
+JSON results and audio samples:
+
+```bash
+python scripts/benchmark_magpie_tts.py \
+  --model /path/to/checkpoint.nemo \
+  --kv-cache checkpoint \
+  --segment-policy whole \
+  --repeats 10 \
+  --output /tmp/magpie-baseline.json \
+  --audio-dir /tmp/magpie-baseline-audio
+```
+
+Keep the GPU, checkpoint, text, language, speaker, seed, and software versions fixed when comparing settings.
+Use `CUDA_VISIBLE_DEVICES` to isolate a GPU. Listen to the saved WAV files when assessing output quality;
+latency and finite audio samples alone do not establish speech quality.
+
+Repeat the command with `--compile` and distinct output paths to compare warmed synthesis and startup
+costs. Test `--kv-cache on` and `--kv-cache off` separately; enabling a cache does not guarantee lower
+latency. The service logs the effective cache and compilation settings when loading the model.
+
+The script accepts the following options:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--model` | `nvidia/magpie_tts_multilingual_357m` | Model ID or local `.nemo` path. Use a local file to fix the revision. |
+| `--device` | `cuda` | Torch device. |
+| `--language`, `--speaker` | `en`, `Sofia` | Synthesis language and voice. |
+| `--apply-tn` | Disabled | Enable text normalization. |
+| `--kv-cache` | `checkpoint` | Preserve the checkpoint setting, or override it with `on` or `off`. |
+| `--compile` | Disabled | Opt in to transformer compilation on CUDA before model warmup. |
+| `--segment-policy` | `whole` | Select `whole`, `sentence`, `clause`, or `first-clause`. |
+| `--texts` | Three built-in utterances | UTF-8 file containing one utterance per nonempty line. |
+| `--repeats` | `10` | Measured repetitions per utterance. |
+| `--warmup-runs` | `1` | Extra warmup passes per utterance, outside the measured distribution. |
+| `--seed` | `1234` | Initial random seed, incremented for each measured repetition. |
+| `--output` | Required | JSON result path. |
+| `--audio-dir` | Unset | Save each utterance's first measured repetition as a WAV file. |
+
+The JSON records model and device information, dependency versions, effective cache setting, compilation setting,
+input text, segments, individual timings, and aggregate statistics. Initialization, including constructor
+warmup, and the first post-constructor request are reported separately from warmed measurements.
+That first request is not cold-start inference because the constructor already synthesizes a warmup sentence.
+Audio duration and WAV files use the constructor-configured sample rate because the synchronous benchmark
+does not start the Pipecat pipeline.
+
+The `nemo_source` object records the imported module's `module_path` and `module_version`, its
+`git_revision` when available, and the installed package's `distribution_version`. A source checkout
+imported through `PYTHONPATH` can differ from the installed distribution. Check these fields when
+comparing runs; `git_revision` is `null` when the imported module has no detectable Git checkout.
+
+Interpret the measurements as follows:
+
+- `first_chunk_ms` measures time to the first waveform yielded by synchronous generation, including its CPU copy.
+- `total_ms` measures synthesis of all segments for an utterance, including CPU waveform copies.
+- Summary and per-text statistics include p50 and p95 timing, peak allocated CUDA memory, and real-time factor.
+  Real-time factor is total synthesis time divided by generated audio duration; lower values indicate faster synthesis.
+
+Segmentation policies replay character arrivals through the production text aggregator without delays.
+`sentence` uses sentence punctuation, `clause` also splits on commas, and `first-clause` enables comma
+splitting until the first emitted segment, then uses sentence punctuation. `whole` synthesizes each
+utterance as one segment.
+
+These measurements exclude language-model text arrival, the service worker queue, network transport,
+and playback. The worker consumes the full audio generator for a request before returning its chunks.
+A lower `first_chunk_ms` in a segmented benchmark does not establish native audio streaming or
+conversation latency. For the runtime behavior, refer to
+[Text to Speech](../../about/core-concepts/speech-pipeline/tts.md).
+
 ## Markers
 
 Six markers are declared under `[tool.pytest.ini_options]` in `pyproject.toml`:
