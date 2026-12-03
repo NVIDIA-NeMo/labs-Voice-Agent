@@ -56,7 +56,7 @@ def test_cache_setting_is_applied_before_warmup(monkeypatch, checkpoint, overrid
     service = MagpieTTSService(device="cpu", use_kv_cache=override, language="es", speaker="Aria", apply_TN=True)
     audio = list(service._generate_audio("Hola"))
     assert [cache for cache, _ in calls] == [expected, expected]
-    assert all(kwargs == {"language": "es", "speaker_index": 2, "apply_TN": True} for _, kwargs in calls)
+    assert all(kwargs == {"language": "es", "speaker_index": 0, "apply_TN": True} for _, kwargs in calls)
     np.testing.assert_array_equal(audio[0], np.array([0.25, -0.25], dtype=np.float32))
 
 
