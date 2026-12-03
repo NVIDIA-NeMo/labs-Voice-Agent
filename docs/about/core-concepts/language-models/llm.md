@@ -71,6 +71,8 @@ All paths are relative to `examples/generic_voice_agent/server/server_configs/ll
 | --- | --- | --- | --- | --- |
 | `nemotron_3.5_lightning.yaml` (default) | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4` | `vllm` | Yes | No |
 | `nemotron_3.5_lightning_think.yaml` | Same model, reasoning enabled | `vllm` | Yes | No |
+| `nemotron_labs_dory.yaml` | `nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4` | `vllm` | Yes | No |
+| `nemotron_labs_dory_think.yaml` | Same model, reasoning enabled | `vllm` | Yes | No |
 | `nemotron_nano_v3.yaml` | `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-NVFP4` | `vllm` | Yes | No |
 | `nemotron_nano_v3_think.yaml` | Same model, reasoning enabled | `vllm` | Yes | No |
 | `nemotron_nano_v3_omni.yaml` | `nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-NVFP4` | `vllm` | Yes | No |

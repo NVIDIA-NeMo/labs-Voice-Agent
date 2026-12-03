@@ -153,11 +153,12 @@ Verify the selected build:
 uv run python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-The default CUDA 13.0 environment uses vLLM 0.32.0 with PyTorch 2.13.0. The `torch==2.13.0` entry in
-`override-dependencies` replaces the NeMo Speech dependency's CPU-only PyTorch wheel source on Linux.
-Keep the override aligned with the PyTorch version that vLLM requires because it hides that requirement
-from the resolver. The project uses `vllm>=0.32.0,<0.33`. vLLM 0.33.0 requires Pillow 13 or newer, and
-Pipecat 1.6.0 requires Pillow below 13.
+The CUDA 13.0 lockfile pairs vLLM 0.33.0 with PyTorch 2.14.0. The project's PyTorch override selects
+the CUDA build for NeMo Speech. The same environment serves Dory and runs the voice agent.
+
+Use `uv sync --locked` to install this combination. vLLM 0.33.0 requires Pillow 13 or newer, while
+Pipecat 1.6.0 declares `Pillow<13`. The project overrides Pillow to 13.0.0 in `[tool.uv]`.
+A plain `pip install .` ignores this uv setting and cannot resolve the conflicting requirements.
 
 The prebuilt wheels supply the CUDA runtime. A CUDA extension build can still need a compiler, for
 example when vLLM compiles a FlashInfer kernel absent from the cache. If a build fails to find the compiler

@@ -47,7 +47,8 @@ The following settings and configuration files control whether reasoning runs an
 3. The model entry in `server/model_registry.yaml` has `reasoning_supported: true`.
 
 Only then is the resolved path rewritten from `<name>.yaml` to `<name>_think.yaml`. Registry entries with
-`reasoning_supported: true` include `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4`, `Qwen/Qwen3-8B`,
+`reasoning_supported: true` include `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4`,
+`nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4`, `Qwen/Qwen3-8B`,
 `Qwen/Qwen3.6-35B-A3B`, and `Qwen/Qwen3.8-27B`.
 
 Because `default.yaml` pins `llm.model_config` explicitly, **the swap does not occur for the shipped
@@ -151,6 +152,7 @@ Comparing each pair shows the complete difference. The rest of each configuratio
 | Pair | Difference |
 | --- | --- |
 | `nemotron_3.5_lightning.yaml` to `nemotron_3.5_lightning_think.yaml` | Changes `enable_thinking` to `True`, raises `max_new_tokens` from 1024 to 4096, and adds `thinking_budget: 2048`, passed on as `thinking_token_budget`. |
+| `nemotron_labs_dory.yaml` to `nemotron_labs_dory_think.yaml` | Sets `enable_thinking: true`, raises `max_new_tokens` from 1,024 to 4,096, and sends `thinking_budget: 2048` as `extra_body.thinking_token_budget`. |
 | `nemotron_nano_v3.yaml` to `nemotron_nano_v3_think.yaml` | Changes `enable_thinking` to `True`, raises `max_new_tokens` from 1024 to 4096, and adds `thinking_budget: 2048`, passed on as `thinking_token_budget`. |
 | `nemotron_nano_v3_omni.yaml` to `nemotron_nano_v3_omni_think.yaml` | Applies the same three changes and moves sampling from near-greedy (`temperature: 0.2`, `top_k: 1`) to `temperature: 0.6` and `top_p: 0.95`. |
 | `qwen3-8B.yaml` to `qwen3-8B_think.yaml` | Changes `system_prompt_suffix` from `/no_think` to `/think` and drops the `extra_body` block that forced thinking off. |
@@ -193,6 +195,7 @@ The shipped configurations use the following reasoning parsers:
 | --- | --- |
 | `llm_configs/nemotron_3.5_lightning*.yaml` (including think) | `nemotron_v3` (vLLM built-in) |
 | `llm_configs/nemotron_nano_v3*.yaml` (including omni and think) | `nemotron_v3` (vLLM built-in) |
+| `llm_configs/nemotron_labs_dory*.yaml` | `nemotron_v3` with Dory's closing delimiter in `--reasoning-config`. |
 | `evaluation/server_configs/agent.yaml`, `user.yaml` | `deepseek_r1` |
 | All other shipped LLM configurations | None |
 

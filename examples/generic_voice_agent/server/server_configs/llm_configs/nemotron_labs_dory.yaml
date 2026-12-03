@@ -1,0 +1,30 @@
+# Set start_vllm_on_init to true to launch Dory from the project's vLLM environment.
+model: "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4"
+type: vllm
+dtype: auto
+base_url: "http://localhost:8000/v1"
+api_key: "EMPTY"
+start_vllm_on_init: false
+# The agent calls .split() on this string. Use the JSON escape \u0020 for spaces in
+# reasoning_end_str so --reasoning-config receives one argument. vLLM decodes each escape to a space.
+vllm_server_params: >-
+  --port 8000
+  --hf-overrides {"n_recurrent_loops":2,"recurrent_kv_cache_mode":"per_loop"}
+  --trust-remote-code --max-num-seqs 1 --gpu-memory-utilization 0.4
+  --max-model-len 100000 --enable-prefix-caching --async-scheduling
+  --tool-call-parser qwen3_coder --enable-auto-tool-choice --reasoning-parser nemotron_v3
+  --reasoning-config {"reasoning_start_str":"<think>","reasoning_end_str":"\nI\u0020have\u0020to\u0020finalize\u0020the\u0020answer\u0020now.</think>"}
+enable_tool_calling: true
+inject_dummy_user_message: true
+
+temperature: 1.0
+top_p: 0.95
+max_new_tokens: 1024
+vllm_generation_params:
+  temperature: ${llm.temperature}
+  top_p: ${llm.top_p}
+  max_completion_tokens: ${llm.max_new_tokens}
+  extra:
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false

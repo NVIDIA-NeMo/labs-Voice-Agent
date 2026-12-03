@@ -101,7 +101,8 @@ The swap fires only when **all three** are true:
 Then `ConfigManager` rewrites the `.yaml` suffix to `_think.yaml` before loading. If the `_think`
 file is missing, startup fails with a `FileNotFoundError` naming the path it tried.
 
-`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4`, `Qwen/Qwen3-8B`, `Qwen/Qwen3.6-35B-A3B`, and
+`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4`,
+`nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4`, `Qwen/Qwen3-8B`, `Qwen/Qwen3.6-35B-A3B`, and
 `Qwen/Qwen3.8-27B` are the registry entries with `reasoning_supported: true`.
 
 ### The Swap Does Not Fire for the Shipped Default

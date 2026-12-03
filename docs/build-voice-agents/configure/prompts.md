@@ -91,7 +91,7 @@ controls. Drop that line if you copy one of these files for a different model.
 
 `system_prompt_suffix` is set by the **model sub-YAML**, not by `default.yaml`. Because the sub-YAML overrides
 the top-level config, adding `llm.system_prompt_suffix` to `default.yaml` has no effect when the selected
-`llm.model_config` also defines it. Every shipped `llm_configs/*.yaml` does. Edit the sub-YAML, or point
+`llm.model_config` also defines it. For those configurations, edit the sub-YAML, or point
 `model_config` at your own copy. For the precedence rules, refer to [Server Configuration](server-config.md).
 
 `system_prompt` itself is not set by any shipped sub-YAML, so editing it in `default.yaml` works as expected.
@@ -100,6 +100,7 @@ What each family puts in the suffix:
 
 | Config | Suffix Content |
 | --- | --- |
+| `nemotron_labs_dory.yaml`, `nemotron_labs_dory_think.yaml` | Inherits `llm.system_prompt_suffix` from the top-level configuration if you set it. |
 | `nemotron_3.5_lightning.yaml` (default), `nemotron_3.5_lightning_think.yaml`, `nemotron_nano_v3.yaml`, `nemotron_nano_v3_think.yaml`, the `_omni` variants, `nemotron_nano_v2.yaml` | The tool-use policy paragraph described below. |
 | `qwen3-8B.yaml` / `qwen3-8B_think.yaml` | `/no_think` / `/think`. |
 | `hf_llm_generic.yaml` | `/no_think`. |
