@@ -106,6 +106,10 @@ See [Evaluate](https://docs.nvidia.com/nemo/labs-voice-agent/evaluate-voice-agen
 
 ## 📅 Latest Updates
 
+- **2026-12-03** — Nemotron Labs Dory 1.0 4B NVFP4 supports tool calling and optional thinking in the
+  project's vLLM 0.33 environment. The Nemotron demo labels speaker changes within a turn, and Magpie
+  can start speaking after the first few words. Recent fixes improve backchannel handling, airline and
+  telecom evaluations, and weather reports for haze and dust. [Dory support (#62)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/62)
 - **2026-11-03** — Default speaker diarization model switched to
   [Nemotron-3-Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization), which tells up to 8 speakers
   apart. It needs a newer NeMo than PyPI ships, so NeMo is now pinned to a NeMo Speech commit: re-run

@@ -31,6 +31,7 @@ The following table summarizes the dated project milestones documented on this p
 
 | Date | Highlights |
 | --- | --- |
+| 2026-12-03 | Dory support with vLLM 0.33, speaker handoffs and faster Magpie speech in the Nemotron demo, and fixes for turn-taking, evaluations, and weather reports |
 | 2026-11-03 | Nemotron-3-Diarization is the new default diarization model (eight speakers); NeMo pinned to a NeMo Speech commit; utterance-scoped speaker tags |
 | 2026-11-02 | Nemotron-3.5-Transcribe-30B-A4B offline speech recognition; named turn-taking modes; evaluation auto-retry and conversation-end policy |
 | 2026-09-09 | `tau2_airline` scores NL assertions on 24 scenarios; task 39 gold-action correction |
@@ -44,6 +45,44 @@ The following table summarizes the dated project milestones documented on this p
 | 2025-10-10 | Kokoro-82M TTS |
 | 2025-10-03 | vLLM serving with automatic Hugging Face fallback |
 | 2025-09-05 | First release |
+
+## 2026-12-03 — Dory Support, Faster Magpie TTS, Speaker Handoffs, and Turn-Taking Fixes
+
+Nemotron Labs Dory 1.0 4B NVFP4 adds tool calling and an optional thinking mode. Select
+`nemotron_labs_dory.yaml` for standard replies or `nemotron_labs_dory_think.yaml` for up to 2,048
+reasoning tokens within a 4,096-token completion limit. Both configs use the same vLLM server.
+[Dory serving guide](../build-voice-agents/model-serving/vllm.md#run-nemotron-labs-dory) ·
+[Dory support (#62)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/62)
+
+Dory uses vLLM 0.33.0 and PyTorch 2.14.0. The project tracks NeMo Speech `main` and records its exact
+commit in `uv.lock`. Run `uv sync --locked` to install the shared environment, including the Pillow
+13.0.0 override for Pipecat 1.6.0. [Dependency update (#61)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/61) ·
+[Installation](../get-started/installation.md)
+
+The `default_nemotron.yaml` demo combines Nemotron Speech Streaming, Nemotron-3-Diarization,
+Nemotron-3.5-Lightning, and Magpie. It sets `turn_taking.multi_speaker_turns: true` so two people
+can contribute to one turn and the final transcript labels the handoff.
+[Nemotron demo (#60)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/60) ·
+[Speaker handoffs (#59)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/59)
+
+Magpie's example config sets `first_segment_words: 3` so synthesis can start before the first punctuation.
+It also enables `compile_model` for faster synthesis after warmup and uses the checkpoint's speaker IDs
+for all five named voices. [Magpie latency settings (#58)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/58)
+
+The following fixes affect live conversations and evaluation results.
+
+- **Turn-taking.** During a multi-sentence reply, the agent continues to suppress configured
+  backchannels such as “mmhmm” when speech resumes after a sentence boundary. Setting
+  `turn_taking.bot_stop_delay: null` now selects zero delay.
+  [Sentence boundaries (#50)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/50) ·
+  [Null delay (#51)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/51)
+- **Evaluation.** The `tau2_airline` tools store canonical identifiers when writing reservations, so
+  differences in letter case no longer cause a database scoring mismatch. In `tau2_telecom`,
+  customer lookup accepts US phone numbers with different separators or a leading country code of 1.
+  [Airline writes (#54)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/54) ·
+  [Telecom lookups (#55)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/55)
+- **Weather.** The city weather tool can return conditions for haze and dust codes that previously
+  caused requests to fail. [Weather tool fix (#52)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/52)
 
 ## 2026-11-03 — Nemotron-3-Diarization Default Model and Utterance-Scoped Speaker Tags
 
