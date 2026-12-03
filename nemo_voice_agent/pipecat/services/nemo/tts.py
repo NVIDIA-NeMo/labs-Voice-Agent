@@ -843,7 +843,13 @@ class MagpieTTSService(BaseNemoTTSService):
         **kwargs: Additional arguments passed to BaseNemoTTSService
     """
 
-    SPEAKER_MAP = {"John": 0, "Sofia": 1, "Aria": 2, "Jason": 3, "Leo": 4}
+    SPEAKER_MAP = {
+        "Aria": 0,
+        "Jason": 1,
+        "John": 2,
+        "Leo": 3,
+        "Sofia": 4,
+    }
 
     def __init__(
         self,
