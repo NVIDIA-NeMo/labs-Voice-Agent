@@ -26,24 +26,23 @@ dependencies = [
     "torch",
     "torchvision",
     "torchaudio",
-    # NeMo speech stack (ASR + TTS models). Pinned to a NeMo Speech main commit because no PyPI release can
-    # load nvidia/Nemotron-3-Diarization yet: 3.0.0 lacks its RoPE TransformerEncoder and 10 ms high-resolution
-    # Sortformer outputs. Move back to a version specifier once a release that includes them ships.
-    "nemo-toolkit[asr,tts] @ git+https://github.com/NVIDIA-NeMo/Speech.git@e5d79d5a49cbec49d79440b0070aac0c32a8dbb8",
+    # NeMo Speech main supports the default Nemotron-3-Diarization checkpoint.
+    # uv.lock records the resolved commit. Refresh it with uv lock --upgrade-package nemo-toolkit.
+    "nemo-toolkit[asr,tts] @ git+https://github.com/NVIDIA-NeMo/Speech.git@main",
     # NeMo's TTS package imports nemo.collections.speechlm2, which needs peft; NeMo only lists it under the
     # speechlm2 extra, so importing our TTS services fails without it.
     "peft>=0.18.1",
     # Real-time voice pipeline framework.
     # NOTE: deliberately NOT the `[nvidia]` extra — it requires protobuf>=6.31.1,
-    # which nemo-toolkit 2.7.x forbade (it pinned protobuf~=5.29.5; the pinned NeMo
-    # Speech commit no longer constrains protobuf). We supply the Riva client
+    # which nemo-toolkit 2.7.x forbade (it pinned protobuf~=5.29.5; NeMo Speech
+    # no longer constrains protobuf). We supply the Riva client
     # ourselves below. See the nvidia-riva-client comment for the details.
     "pipecat-ai[websocket,tracing]==1.6.0",
     # LLM backends
     "transformers>=5.8.0",
-    # Capped to the vLLM releases that pin torch==2.11.0: the torch override below hides vLLM's exact torch pin
-    # from the resolver, so a newer vLLM would lock against a torch it was not built for. Move both together.
-    "vllm>=0.24.0,<0.27",
+    # vLLM 0.32 uses PyTorch 2.13. Newer vLLM releases require Pillow 13, outside Pipecat 1.6's range.
+    # The torch override below hides vLLM's exact torch requirement from the resolver.
+    "vllm>=0.32.0,<0.33",
     "openai",
     # TTS backends and audio processing
     "kokoro",
@@ -179,13 +178,19 @@ python-preference = "only-managed"
 # the manual [[tool.uv.index]] + [tool.uv.sources] plumbing for torch.
 torch-backend = "cu130"
 
+# Preserve package minimums while honoring the selected packages' upper bounds.
+constraint-dependencies = [
+    "pillow>=12.2.0",
+    "setuptools>=79.0.0",
+]
+
 # Force patched versions for known CVEs
 override-dependencies = [
     # uv applies a git dependency's own [tool.uv.sources], and NeMo Speech main maps torch to its CPU wheel index
     # unless one of its cu12/cu13 extras is enabled. Re-declaring torch here drops that source, so torch keeps
     # resolving from PyPI with its CUDA 13 runtime wheels. Keep it equal to the locked vLLM's torch pin (see the
     # vllm dependency above).
-    "torch==2.11.0",
+    "torch==2.13.0",
     # Same mechanism: NeMo Speech main sources nltk from its v3.10.0-rc1 git tag, which lacks the downloader and
     # data-loading security fixes of the 3.10.0 release. Re-declaring it keeps nltk on the PyPI release.
     "nltk>=3.10.0",
@@ -194,15 +199,13 @@ override-dependencies = [
     # fixed 5.29.6/6.33.5). Do NOT drop to 6.31.1-6.33.4 — those reintroduce the
     # second one. vllm excludes exactly that range too.
     # This override was added to ignore nemo-toolkit 2.7.x's protobuf~=5.29.5
-    # pin (the pinned NeMo Speech commit has none). That pin was conservative:
+    # pin (NeMo Speech main has none). That pin was conservative:
     # protobuf runtimes are backward compatible with older gencode (a 6.x
     # runtime reads NeMo's 5.x-generated code fine); only the reverse fails.
     # Riva >=2.25.1 is required for TTS to work at all (see nvidia-riva-client
     # above) and its gencode mandates a 6.x runtime.
     "protobuf==6.33.5",
     "numba==0.65.0",
-    "transformers>=5.8.0",
-    "setuptools>=79.0.0",
     # Drop kokoro's `misaki[en]` extra request: it pulls in phonemizer-fork
     # (GPL-3.0) and espeakng_loader (bundles a compiled GPL-3.0 espeak-ng
     # binary), which are incompatible with this project's Apache-2.0 license.
@@ -210,7 +213,6 @@ override-dependencies = [
     # and needed for its core dictionary-based G2P) are added as direct deps
     # above. See nemo_voice_agent/pipecat/services/nemo/_espeak_gpl_shim.py.
     "misaki==0.9.4",
-    "pillow>=12.2.0"
 ]
 
 # g2p-en declares `distance` (GPL-3.0) in its metadata but never imports it (phantom
