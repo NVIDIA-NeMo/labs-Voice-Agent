@@ -14,9 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Prepare a pip-installed NVIDIA CUDA toolkit for native/JIT compilation, for the case where
-# vLLM builds a kernel at runtime and cannot find nvcc or the CUDA runtime. The prebuilt vLLM
-# wheels need none of this; run it only when a build actually fails.
+# Prepare a pip-installed NVIDIA CUDA toolkit for native and JIT compilation.
+# Source this when a runtime kernel build cannot find nvcc or link against the CUDA runtime.
 #
 # Source this file so the exported paths stay active in the shell that launches vLLM:
 #   source scripts/setup_cuda_toolchain.sh

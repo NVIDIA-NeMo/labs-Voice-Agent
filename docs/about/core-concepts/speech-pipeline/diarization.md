@@ -109,7 +109,7 @@ The following models are available for local speaker diarization.
 
 | Model | Speakers | Streaming Mode | Notes |
 | --- | --- | --- | --- |
-| `nvidia/Nemotron-3-Diarization` | 8 | Chunked | Shipped default. High-resolution checkpoint with a rotary position embedding (RoPE) transformer encoder. Requires the NeMo build that `pyproject.toml` pins. |
+| `nvidia/Nemotron-3-Diarization` | 8 | Chunked | Shipped default. High-resolution checkpoint with a rotary position embedding (RoPE) transformer encoder. Requires the NeMo build recorded in `uv.lock`. |
 | `nvidia/diar_streaming_sortformer_4spk-v2.1` | 4 | Sliding window | Previous default, with improved accuracy over v2. |
 | `nvidia/diar_streaming_sortformer_4spk-v2` | 4 | Sliding window | Previous release. |
 
@@ -136,13 +136,13 @@ ends and are dropped.
 No NeMo release on PyPI can load `nvidia/Nemotron-3-Diarization` yet. NeMo 2.7.3, the version that this
 project pinned before, does not export `nemo.collections.asr.modules.TransformerEncoder`. NeMo 3.0.0 exports
 that class but does not support the RoPE attention or the 10 ms high-resolution outputs that the checkpoint
-uses. `pyproject.toml` therefore installs `nemo-toolkit[asr,tts]` from a pinned commit of the
-[NeMo Speech repository](https://github.com/NVIDIA-NeMo/Speech).
+uses. The project uses `nemo-toolkit[asr,tts]` from `main` in the
+[NeMo Speech repository](https://github.com/NVIDIA-NeMo/Speech) and records the resolved commit in `uv.lock`.
 
 An environment that you created before that change still has NeMo 2.7.3. Because
 `nvidia/Nemotron-3-Diarization` is the shipped default, the server fails at startup there with the default
 configuration and reports `Error locating target 'nemo.collections.asr.modules.TransformerEncoder'`. Run
-`bash install.sh` or `uv sync` again to update the environment. Until you can, set `diar.model` to
+`bash install.sh` or `uv sync --locked` again to update the environment. Until you can, set `diar.model` to
 `nvidia/diar_streaming_sortformer_4spk-v2.1`, as described in
 [Switch to a Four-Speaker Model](#switch-to-a-four-speaker-model). For details, refer to the matching entry in
 [Troubleshooting](../../../troubleshooting/index.md).

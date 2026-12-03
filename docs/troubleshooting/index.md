@@ -168,7 +168,7 @@ client over HTTPS.
 ## Error locating target nemo.collections.asr.modules.TransformerEncoder appears at startup
 
 **Cause:** The server loads `nvidia/Nemotron-3-Diarization` in a Python environment that has a NeMo version
-older than the build that `pyproject.toml` pins. This model is the shipped default, so the default
+older than the build recorded in `uv.lock`. This model is the shipped default, so the default
 configuration triggers the error. NeMo 2.7.3, the earlier pin, does not export the encoder class that the
 checkpoint names, so the model fails to load with the following error:
 
@@ -179,14 +179,14 @@ hydra.errors.InstantiationException: Error locating target 'nemo.collections.asr
 This happens when you update the repository but not the environment. `uv run` syncs the environment before it
 runs a command, but `python server.py` in an activated `.venv` does not.
 
-**Resolution:** Run `bash install.sh` or `uv sync` at the repository root. Then confirm the NeMo version:
+**Resolution:** Run `bash install.sh` or `uv sync --locked` at the repository root. Compare the installed
+NeMo version with the `nemo-toolkit` entry in `uv.lock`.
 
 ```bash
-uv run python -c "import nemo; print(nemo.__version__)"
+uv run --locked python -c "import nemo; print(nemo.__version__)"
 ```
 
-For the current pin, the command prints `3.1.0+e5d79d5a4`. Do not install `nemo-toolkit` from PyPI instead,
-because NeMo 3.0.0 cannot load this checkpoint either. Until you can update the environment, set `diar.model`
+Use the Git build in the lockfile for this checkpoint. Until you can update the environment, set `diar.model`
 to `nvidia/diar_streaming_sortformer_4spk-v2.1`, which loads with either NeMo version, or set
 `diar.enabled: false`. For more information, refer to
 [Diarization](../about/core-concepts/speech-pipeline/diarization.md#switch-to-a-four-speaker-model).
@@ -412,16 +412,14 @@ For more information, refer to
 ## vLLM fails to build a CUDA extension because nvcc or the CUDA runtime is not found
 
 **Cause:** Something is building a CUDA C++ extension from source, and `nvcc` cannot compile or link it.
-This applies only to extension builds, such as installing `flash-attn` from a source distribution or
-building vLLM itself instead of using the prebuilt wheel. It does not apply to the `torch.compile` work
-that vLLM logs at startup, which Triton compiles with the `ptxas` binary bundled in
-`triton/backends/nvidia/bin/` and needs no CUDA compiler. Two conditions cause the failure. First, `nvcc`
-is absent, or the `nvcc` on `PATH` belongs to a different CUDA release than the `nvidia-cuda-runtime`
-wheel in the virtual environment. Second, the CUDA wheels install only versioned library names such as
-`libcudart.so.13`, while the linker resolves the unversioned `libcudart.so` that `-lcudart` names, so the
-link step fails even though the runtime is present. A system CUDA installation under `/usr/local/cuda`
-supplies both the compiler and those unversioned names, which is why machines that have one never hit
-this.
+This can happen when vLLM compiles an uncached FlashInfer kernel or when you install `flash-attn`
+from a source distribution. For the `torch.compile` work that vLLM logs at startup, Triton uses the
+`ptxas` binary bundled in `triton/backends/nvidia/bin/`. A CUDA extension build can fail for two reasons.
+First, `nvcc` is absent from `PATH` or belongs to a different CUDA release than the
+`nvidia-cuda-runtime` wheel in the virtual environment. Second, the CUDA wheels can supply only a
+versioned library name such as `libcudart.so.13`, while `-lcudart` tells the linker to look for
+`libcudart.so`. A matching system CUDA installation under `/usr/local/cuda` supplies the compiler
+and unversioned library names.
 
 **Resolution:** Source `scripts/setup_cuda_toolchain.sh` in the shell that starts vLLM. The script installs
 the `cuda-toolkit` compiler components that match the installed runtime series, creates the missing
@@ -435,10 +433,9 @@ vllm serve ...
 ```
 
 Source the script rather than running it, because a subprocess cannot export variables to the shell that
-starts vLLM. Run it only after an extension build fails. An installation that uses the prebuilt wheels
-needs no CUDA compiler, and the script is not a no-op on a working machine: it ignores any system CUDA and
-prepends its own toolchain to `PATH`, `LIBRARY_PATH`, and `LD_LIBRARY_PATH`, so the compiler matches the
-runtime wheel that PyTorch was built against.
+starts vLLM. Use it if a CUDA extension build fails to find the compiler or link against the runtime.
+The script prepends its own toolchain to `PATH`, `LIBRARY_PATH`, and `LD_LIBRARY_PATH` so the compiler
+matches the installed CUDA runtime wheel.
 
 ## vLLM is running but the agent still reports errors
 

@@ -25,8 +25,7 @@ import partial_json_parser
 import regex as re
 from partial_json_parser.core.options import Allow
 from pydantic import Field
-from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
-from vllm.entrypoints.openai.engine.protocol import (
+from vllm.entrypoints.generate.base.protocol import (
     DeltaFunctionCall,
     DeltaMessage,
     DeltaToolCall,
@@ -34,10 +33,11 @@ from vllm.entrypoints.openai.engine.protocol import (
     FunctionCall,
     ToolCall,
 )
+from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.logger import init_logger
 from vllm.tokenizers import TokenizerLike
 from vllm.tokenizers.mistral import MistralTokenizer
-from vllm.tool_parsers.abstract_tool_parser import ToolParser, ToolParserManager
+from vllm.tool_parsers.abstract_tool_parser import Tool, ToolParser, ToolParserManager
 
 
 logger = init_logger(__name__)
@@ -86,8 +86,8 @@ class NemotronToolParser(ToolParser):
         - `--tool-call-parser nemotron_json`
     """
 
-    def __init__(self, tokenizer: TokenizerLike):
-        super().__init__(tokenizer)
+    def __init__(self, tokenizer: TokenizerLike, tools: list[Tool] | None = None):
+        super().__init__(tokenizer, tools)
         # initialize properties used for state when parsing tool calls in
         # streaming mode
         self.prev_tool_call_arr: list[dict] = []

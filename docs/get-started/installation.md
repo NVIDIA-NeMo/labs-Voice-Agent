@@ -82,8 +82,8 @@ The installation script prepares the operating system, Python environment, and r
 3. **Installs `uv`** from `https://astral.sh/uv/install.sh` if it is not already on `PATH`. The installer
    places it in `~/.local/bin`.
 4. **Runs `uv sync`**, which reads `pyproject.toml` plus `uv.lock` and creates `.venv/` in the current
-   directory. It installs NeMo from a pinned commit of the NeMo Speech GitHub repository, so this step needs
-   the `git` command and access to `github.com`.
+   directory. It installs the NeMo Speech commit recorded in `uv.lock` and needs the `git` command and
+   access to `github.com`.
 5. **Prefetches two Natural Language Toolkit (NLTK) corpora** to avoid a network download during a live
    text-to-speech (TTS) session.
 
@@ -95,7 +95,7 @@ The operating system packages support dependency compilation and the browser cli
 | --- | --- |
 | `build-essential`, `python3-dev` | Some dependencies ship only source distributions and compile during installation. `cdifflib`, a transitive dependency of `nemo-toolkit[tts]`, requires a C/C++ toolchain and `Python.h`. |
 | `npm`, `nodejs` | Build and serve the Vite browser client in `examples/generic_voice_agent/client/`. Not needed for a headless or evaluation-only install. |
-| `git` | `uv sync` clones the pinned NeMo Speech commit from GitHub. |
+| `git` | `uv sync` fetches the locked NeMo Speech commit from GitHub. |
 
 ### The NLTK Prefetch
 
@@ -111,25 +111,24 @@ If you skip this step, a manual installation downloads the corpora during the fi
 
 ### Update an Existing Environment
 
-Run `bash install.sh` or `uv sync` again after you pull a change to `pyproject.toml` or `uv.lock`. The
+Run `bash install.sh` or `uv sync --locked` again after you pull a change to `pyproject.toml` or `uv.lock`. The
 environment does not update itself when you start the server with `python` from an activated `.venv`.
 `uv run` syncs the environment before it runs a command.
 
-Syncing matters most for NeMo. `pyproject.toml` installs `nemo-toolkit[asr,tts]` from a pinned commit of the
-[NeMo Speech repository](https://github.com/NVIDIA-NeMo/Speech), because no PyPI release of NeMo can load
-`nvidia/Nemotron-3-Diarization`, the shipped default diarization model, yet. Earlier versions of this project
-installed `nemo-toolkit>=2.7.3` from PyPI, and an environment created with them keeps NeMo 2.7.3 until you
-sync it. With NeMo 2.7.3, the server fails at startup with the default configuration. The pinned dependency
-set also adds `peft`, which the NeMo text-to-speech package needs at import time.
+`pyproject.toml` uses the `main` branch of [NeMo Speech](https://github.com/NVIDIA-NeMo/Speech) for
+`nemo-toolkit[asr,tts]`. This source supports `nvidia/Nemotron-3-Diarization`, the default diarization
+model. `uv.lock` records the resolved Git commit so installations with the same lockfile use the same
+NeMo build. To update that commit from upstream, refer to
+[Refresh the NeMo Speech Lock](../resources/contribute/index.md#refresh-the-nemo-speech-lock).
 
-Verify the installed NeMo version:
+Check the installed NeMo version against the `nemo-toolkit` entry in `uv.lock`.
 
 ```bash
-uv run python -c "import nemo; print(nemo.__version__)"
+uv run --locked python -c "import nemo; print(nemo.__version__)"
 ```
 
-For the current pin, the command prints `3.1.0+e5d79d5a4`. For the error that an outdated environment
-produces, refer to [Troubleshooting](../troubleshooting/index.md).
+For startup errors in an environment that still has NeMo 2.7.3, refer to
+[Troubleshooting](../troubleshooting/index.md).
 
 ## Additional Setup
 
@@ -154,17 +153,16 @@ Verify the selected build:
 uv run python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-`override-dependencies` under `[tool.uv]` also pins `torch==2.11.0`. The NeMo Speech Git dependency carries
-its own `torch` sources, which resolve Linux `torch` to a CPU-only wheel unless one of its CUDA extras is
-enabled. The override replaces those sources, so `torch` keeps resolving with its CUDA runtime wheels. Keep the
-override when you edit the dependency settings. Because the override also hides vLLM's exact `torch` pin,
-`pyproject.toml` caps `vllm` below 0.27 so that the resolver cannot pair a newer vLLM with `torch` 2.11.0.
+The default CUDA 13.0 environment uses vLLM 0.32.0 with PyTorch 2.13.0. The `torch==2.13.0` entry in
+`override-dependencies` replaces the NeMo Speech dependency's CPU-only PyTorch wheel source on Linux.
+Keep the override aligned with the PyTorch version that vLLM requires because it hides that requirement
+from the resolver. The project uses `vllm>=0.32.0,<0.33`. vLLM 0.33.0 requires Pillow 13 or newer, and
+Pipecat 1.6.0 requires Pillow below 13.
 
-The wheels carry the CUDA runtime but no CUDA compiler, which is all the prebuilt PyTorch and vLLM builds
-need. Compilation becomes a problem only when something builds a CUDA extension from source later, such as
-`flash-attn` from a source distribution. In that case, source `scripts/setup_cuda_toolchain.sh` in the shell
-that runs the build. The script installs the compiler components that match the installed runtime and exports
-the paths that the build needs. Refer to
+The prebuilt wheels supply the CUDA runtime. A CUDA extension build can still need a compiler, for
+example when vLLM compiles a FlashInfer kernel absent from the cache. If a build fails to find the compiler
+or link against the runtime, source `scripts/setup_cuda_toolchain.sh` in the shell that runs the build.
+The script installs matching compiler components and exports the paths the build needs. Refer to
 [Troubleshooting](../troubleshooting/index.md#vllm-fails-to-build-a-cuda-extension-because-nvcc-or-the-cuda-runtime-is-not-found).
 
 ### Configure Hugging Face Credentials and Cache
