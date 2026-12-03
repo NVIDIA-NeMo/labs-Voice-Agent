@@ -34,9 +34,17 @@ source .venv/bin/activate
 # Needs ~24GB+ GPU memory. NVFP4 runs natively on Blackwell (GB200, DGX Spark/GB10, RTX 5090);
 # on Hopper (H100/H200) or Ampere it falls back to W4A16 kernels.
 vllm serve nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 \
-    --trust-remote-code --tensor-parallel-size 1 --enable-prefix-caching \
-    --max-num-seqs 1 --gpu-memory-utilization 0.8 \
-    --enable-auto-tool-choice --tool-call-parser qwen3_coder \
+    --trust-remote-code \
+    --max-num-seqs 1 \
+    --gpu-memory-utilization 0.4 \
+    --enable-prefix-caching \
+    --async-scheduling \
+    --mamba-backend flashinfer \
+    --mamba-ssm-cache-dtype float16 \
+    --enable-mamba-cache-stochastic-rounding \
+    --mamba-cache-philox-rounds 5 \
+    --enable-auto-tool-choice \
+    --tool-call-parser qwen3_coder \
     --reasoning-parser nemotron_v3 \
     --reasoning-config '{"reasoning_start_str": "<think>", "reasoning_end_str": "\nI have to finalize the answer now.</think>"}'
 
