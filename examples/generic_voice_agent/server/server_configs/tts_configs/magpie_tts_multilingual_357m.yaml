@@ -1,6 +1,7 @@
 # This is an example config for setting up a nvidia/magpie_tts_multilingual_357m TTS model for a NeMo Voice Agent server.
 # Please refer to https://huggingface.co/nvidia/magpie_tts_multilingual_357m for more details
 
+model: "magpie"
 main_model_id: "nvidia/magpie_tts_multilingual_357m"
 sub_model_id: null
 language: "en"
@@ -10,9 +11,9 @@ device: "cuda"
 # Set true to reuse decoder keys/values, false to disable, or null to keep the checkpoint setting.
 use_kv_cache: null
 # Opt in to transformer compilation; adds startup cost. Benchmark warm latency on your GPU.
-compile_model: false
+compile_model: true
 # Optionally submit a short opening phrase before punctuation arrives (e.g. 6 words).
-first_segment_words: null
+first_segment_words: 3
 extra_separator:  # Punctuation used to split LLM text into TTS segments. Set to null to disable punctuation-based splitting.
   - ','
   - '\n'

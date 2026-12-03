@@ -41,6 +41,7 @@ vllm serve nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 \
     --reasoning-config '{"reasoning_start_str": "<think>", "reasoning_end_str": "\nI have to finalize the answer now.</think>"}'
 
 # terminal 1:
+# optionally configure SERVER_CONFIG_PATH to other configs
 cd examples/generic_voice_agent/server && python server.py    
 # terminal 2: 
 cd examples/generic_voice_agent/client && npm install && npm run dev   
