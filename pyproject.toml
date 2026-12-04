@@ -45,6 +45,7 @@ dependencies = [
     "vllm>=0.33.0,<0.34",
     "openai",
     # TTS backends and audio processing
+    "markdown-it-py",
     "kokoro",
     "spacy",       # misaki[en] runtime need, pulled in directly since we override
     "num2words",   # misaki's `en` extra to drop its GPL-3.0 phonemizer-fork/espeakng_loader deps

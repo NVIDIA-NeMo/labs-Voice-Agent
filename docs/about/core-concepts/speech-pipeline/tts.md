@@ -103,6 +103,16 @@ The following keys apply to every local model:
 
 The last three have no entry in the shipped YAML files — add them under `tts:` if you need them.
 
+### Markdown in Spoken Replies
+
+Kokoro, FastPitch-HiFiGAN, and Magpie automatically strip Markdown from each text segment before synthesis.
+For example, `**Open** the [menu](/menu).` becomes “Open the menu.” The models receive image alt text,
+the contents of inline and fenced code, and the numbers in ordered lists. Markdown cleanup preserves
+number punctuation for the model's text normalization.
+
+When the text aggregator splits a Markdown expression across segments, some markup can reach the model.
+Use plain spoken prose in your system prompt for consistent pronunciation.
+
 ### Chunking and Latency
 
 Text aggregation is **not** part of the TTS service. Since Pipecat 1.0, it belongs to an

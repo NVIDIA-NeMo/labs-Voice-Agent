@@ -42,6 +42,7 @@ from pipecat.services.tts_service import TTSService
 
 from nemo_voice_agent.pipecat.services.nemo.audio_logger import AudioLogger
 from nemo_voice_agent.pipecat.services.nvidia.tts import ResilientNvidiaTTSService
+from nemo_voice_agent.pipecat.utils.text.markdown import strip_markdown_for_tts
 from nemo_voice_agent.pipecat.utils.text.simple_text_aggregator import (
     SimpleSegmentedTextAggregator,
 )
@@ -279,11 +280,10 @@ class BaseNemoTTSService(TTSService, ToolCallingMixin):
             yield None
             return
 
-        if self._ignore_strings is not None:
-            text = self._drop_special_tokens(text)
-            if not text.strip():
-                yield None
-                return
+        text = self._drop_special_tokens(strip_markdown_for_tts(text))
+        if not text.strip():
+            yield None
+            return
 
         logger.debug(f"{self}: Generating TTS [{text}]")
 

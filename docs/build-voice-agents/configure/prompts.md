@@ -127,8 +127,9 @@ particularly effective when the same conversation also involves capabilities the
 
 ## Voice-Realization Patterns
 
-Prompt text is spoken verbatim by TTS, so anything the model writes for the eye is read aloud as characters.
-The reusable fragments live in `nemo_voice_agent/utils/voice_prompts.py`:
+Ask the model to write for the listener. Local TTS services strip Markdown from each segment,
+but a link label such as “click here” still gives a listener little context.
+The following reusable fragments live in `nemo_voice_agent/utils/voice_prompts.py`.
 
 | Constant | What It Instructs |
 | --- | --- |

@@ -20,10 +20,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import numpy as np
+import pytest
 from pipecat.frames.frames import ErrorFrame, TTSAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
 
 from nemo_voice_agent.pipecat.processors.frameworks.rtvi_actions import TaskRef, create_reset_context_action
 from nemo_voice_agent.pipecat.services.nemo.tts import BaseNemoTTSService
+from nemo_voice_agent.pipecat.utils.text.markdown import strip_markdown_for_tts
 
 
 async def _collect(generator):
@@ -84,6 +86,31 @@ def test_run_tts_streams_list_chunks_and_logs_audio():
     assert isinstance(frames[-1], TTSStoppedFrame)
     assert sum(isinstance(frame, TTSAudioRawFrame) for frame in frames) >= 2
     assert logger.turns == ["agent"] and logger.logs[0]["text"] == "hello"
+
+
+@pytest.mark.parametrize(
+    ("source", "spoken"),
+    [
+        ("## Choices\n- **Soup**\n- _Salad_", "Choices\nSoup\nSalad"),
+        ("1. See [the **menu**](https://example.com).\n2. ![Logo](logo.png)", "1. See the menu.\n2. Logo"),
+        ("> Run `order_id`.\n\n```python\nprint(3 * 4)\n```", "Run order_id.\nprint(3 * 4)"),
+        ("July 4th, 1776. It cost $1,234.56.", "July 4th, 1776. It cost $1,234.56."),
+        ("1776.", "1776."),
+        ("C# and order_id: 2 * 3 < 7.", "C# and order_id: 2 * 3 < 7."),
+    ],
+)
+def test_strip_markdown_for_tts(source, spoken):
+    assert strip_markdown_for_tts(source) == spoken
+
+
+def test_run_tts_cleans_model_input_and_skips_formatting_only_segments():
+    service = _service(None, think_tokens=["<think>", "</think>"], ignore_strings={"<unk>"})
+    service._generate_audio = Mock(return_value=[b"\x01\x00"])
+    assert asyncio.run(_collect(service.run_tts("---", "ctx"))) == [None]
+    text = "<think>private</think>Read **this** <unk>[`file_name`](doc.md)."
+    frames = asyncio.run(_collect(service.run_tts(text, "ctx")))
+    service._generate_audio.assert_called_once_with("Read this file_name.")
+    assert any(isinstance(frame, TTSAudioRawFrame) for frame in frames)
 
 
 def test_run_tts_single_audio_errors_and_empty_results():
