@@ -117,9 +117,9 @@ Follow these rules so unrelated frames and pipeline direction continue to work a
 
 ## Example: Strip Markdown Before TTS
 
-LLMs emit `**bold**`, `# heading`, and `- bullet` markup even when the system prompt forbids it, and
-the TTS voice reads the punctuation aloud. A sanitizer placed immediately before `tts` fixes this
-deterministically instead of relying on model compliance.
+The local TTS services already strip Markdown before synthesis. If you use another backend, you can
+apply similar rules to aggregated text with a custom processor. This example handles emphasis,
+headings, and bullets.
 
 ```python
 import re
