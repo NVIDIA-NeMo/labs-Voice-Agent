@@ -17,10 +17,12 @@
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 from pipecat.frames.frames import ErrorFrame, TTSAudioRawFrame, TTSStartedFrame, TTSStoppedFrame
 
+from nemo_voice_agent.pipecat.processors.frameworks.rtvi_actions import TaskRef, create_reset_context_action
 from nemo_voice_agent.pipecat.services.nemo.tts import BaseNemoTTSService
 
 
@@ -136,5 +138,37 @@ def test_first_pcm_arrives_while_worker_is_active_and_close_cancels_request():
         await stream.aclose()
         await asyncio.wait_for(worker, timeout=2)
         assert stopped.is_set()
+
+    asyncio.run(run())
+
+
+def test_context_reset_while_tts_worker_is_idle_allows_next_response():
+    async def run():
+        waiting = asyncio.Event()
+
+        class WorkerQueue(asyncio.Queue):
+            async def get(self):
+                waiting.set()
+                return await super().get()
+
+        audio = b"\x01\x00"
+        service = _service(("success", audio))
+        jobs = service._tts_queue = WorkerQueue()
+        service._text_aggregator = SimpleNamespace(reset=AsyncMock())
+        loop = asyncio.get_running_loop()
+        service.get_event_loop = lambda: loop
+        aggregator = SimpleNamespace(reset=AsyncMock(), set_messages=Mock())
+        _, reset = create_reset_context_action(TaskRef(), aggregator, aggregator, [], [service])
+        worker = asyncio.create_task(service._processing_task_handler())
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            assert await reset(None, {})
+            frames = await asyncio.wait_for(_collect(service.run_tts("Hello again", "new-turn")), timeout=2)
+            assert [frame.audio for frame in frames if isinstance(frame, TTSAudioRawFrame)] == [audio]
+            assert isinstance(frames[-1], TTSStoppedFrame)
+            service._text_aggregator.reset.assert_awaited_once()
+        finally:
+            await jobs.put(None)
+            await asyncio.wait_for(worker, timeout=2)
 
     asyncio.run(run())

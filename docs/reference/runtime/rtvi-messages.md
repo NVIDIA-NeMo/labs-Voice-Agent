@@ -87,7 +87,8 @@ all six. There is no schema or defaults layer on this path: every handler reads 
 
 ### reset
 
-Send `"d": {}`. Response `d` is a bare boolean — `true` on success, `false` if the aggregator reset raised.
+Send `"d": {}`. Response `d` is `true` on success or `false` on failure. On success, the example
+server has queued a fresh opening turn. The evaluation bot resets its context and services without queuing a turn.
 
 ### update_system_prompt
 

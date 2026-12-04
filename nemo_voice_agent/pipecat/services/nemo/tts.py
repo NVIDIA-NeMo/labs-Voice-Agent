@@ -105,10 +105,10 @@ class BaseNemoTTSService(TTSService, ToolCallingMixin):
 
         self._initialize_tool_calling()
 
-    def reset(self):
-        """Reset the TTS service."""
-        self._text_aggregator.reset()
-        self._tts_queue = asyncio.Queue()
+    async def reset(self):
+        """Clear conversation state while the synthesis worker keeps consuming its queue."""
+        await self._text_aggregator.reset()
+        self._have_seen_think_tokens = False
         logger.debug("TTS service reset complete")
 
     def _initialize_tool_calling(self):
@@ -747,11 +747,11 @@ class KokoroTTSService(BaseNemoTTSService):
         self.register_direct_function("tool_tts_set_voice", self.tool_tts_set_voice)
         self.register_direct_function("tool_tts_reset_voice", self.tool_tts_reset_voice)
 
-    def reset(self):
+    async def reset(self):
         """
         Reset the voice and speed to the original ones.
         """
-        self._text_aggregator.reset()
+        await super().reset()
         self._speed = self._original_speed
         self._model = self._setup_model(self._original_lang_code, self._original_voice)
         self._lang_code = self._original_lang_code

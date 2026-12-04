@@ -22,6 +22,9 @@ process. The service classes live in `nemo_voice_agent/pipecat/services/nemo/tts
 `get_tts_service_from_config` in that file dispatches on `tts.model` and is what
 `build_tts` (in `nemo_voice_agent/pipecat/services/nemo/builders.py`) calls.
 
+The example server keeps the local TTS model and its synthesis worker running across client reconnects.
+You can select **Reset** to clear the conversation and continue receiving spoken replies on the same connection.
+
 ## Available Models
 
 Three local models ship with configurations under
