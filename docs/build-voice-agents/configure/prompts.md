@@ -81,9 +81,9 @@ unchanged. Refer to [ASR](../../about/core-concepts/speech-pipeline/asr.md#promp
 | --- | --- |
 | `simple_chatbot.txt` | Minimal named assistant that greets at startup and stays terse. |
 | `simple_chatbot_diar.txt` | Same, plus instructions for reading `speaker_0` / `speaker_1` tags out of the transcript and never echoing them back. Pair it with diarization. |
-| `fast-bite.txt` | A worked domain prompt: a full lunch menu inlined above the behavioral rules, with per-speaker order tracking. |
+| `fast-bite.txt` | Rules and sample replies for tracking each speaker's order, quoting subtotals, and closing a group order. The lunch menu follows the examples. |
 
-All three end with `/no_think`, which is a Qwen-family thinking toggle. It is inert for the default
+The two chatbot prompts end with `/no_think`, which is a Qwen-family thinking toggle. It is inert for the default
 Nemotron model. Refer to [Reasoning](../../about/core-concepts/language-models/reasoning.md) for reasoning
 controls. Drop that line if you copy one of these files for a different model.
 
