@@ -769,7 +769,7 @@ class MagpieTTSService(BaseNemoTTSService):
         model: Model name or path to the Magpie TTS model.
         language: Language code for the model (default: 'en' for English)
         speaker: Speaker to use for the model (default: 'Sofia')
-        apply_TN: Whether to apply text normalization (default: False)
+        apply_TN: Whether to request NeMo text normalization before synthesis.
         device: Device to run on (default: 'cuda')
         use_kv_cache: Override decoder KV caching; None preserves the checkpoint setting.
         compile_model: Compile the transformer forward passes on CUDA (default: False).
@@ -789,7 +789,7 @@ class MagpieTTSService(BaseNemoTTSService):
         model: str = "nvidia/magpie_tts_multilingual_357m",
         language: str = "en",
         speaker: str = "Sofia",
-        apply_TN: bool = False,
+        apply_TN: bool = True,
         device: str = "cuda",
         use_kv_cache: Optional[bool] = None,
         compile_model: bool = False,
@@ -813,6 +813,10 @@ class MagpieTTSService(BaseNemoTTSService):
         self._language = language
         self._current_speaker = speaker
         self._apply_TN = apply_TN
+
+        logger.info(
+            f"Magpie TTS service initialized with: model={model}, language={language}, speaker={speaker}, apply_TN={apply_TN}, stream_opening={stream_opening}, compile_model={compile_model}"
+        )
         super().__init__(model=model, device=device, voice=speaker, language=language, **kwargs)
 
     def _setup_model(self):
@@ -967,7 +971,7 @@ def get_tts_service_from_config(config: DictConfig, audio_logger: Optional[Audio
             model=config.get("main_model_id", None),
             language=config.get("language", "en"),
             speaker=config.get("speaker", "Sofia"),
-            apply_TN=config.get("apply_TN", False),
+            apply_TN=config.get("apply_TN", True),
             use_kv_cache=config.get("use_kv_cache", None),
             stream_opening=config.get("stream_opening", False),
             compile_model=config.get("compile_model", False),

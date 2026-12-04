@@ -291,7 +291,7 @@ The `tts` block selects the text-to-speech (TTS) backend and configures its mode
 | `speed` | float | `1.0` | Kokoro only (shipped Kokoro config: `1.25`) |
 | `language` | string | `"en"` | Magpie local; `"en-US"` for the `nvidia` service |
 | `speaker` | string | `"Sofia"` | Magpie local |
-| `apply_TN` | bool | `false` | Magpie local — text normalization |
+| `apply_TN` | bool | `true` | Local Magpie text normalization. For installation on ARM64, refer to [Text Normalization](../../about/core-concepts/speech-pipeline/tts.md#text-normalization). |
 | `use_kv_cache` | bool or null | `null` | Magpie local — preserve the checkpoint's decoder cache setting; `true` or `false` overrides it |
 | `compile_model` | bool | `false` | Magpie local — compile transformer forward passes before warmup; requires CUDA and adds startup cost |
 | `stream_opening` | bool | `false` | Local Magpie sub-configuration. Set to `true` to stream audio in codec blocks for the first spoken segment of each assistant reply (experimental). |

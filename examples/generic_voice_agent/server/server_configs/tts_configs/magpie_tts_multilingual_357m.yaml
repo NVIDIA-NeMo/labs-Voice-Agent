@@ -6,16 +6,16 @@ main_model_id: "nvidia/magpie_tts_multilingual_357m"
 sub_model_id: null
 language: "en"
 speaker: "Sofia"  # choices in ["Sofia", "Aria", "John", "Jason", "Leo"]
-apply_TN: false  # whether to apply text normalization
+apply_TN: true  # whether to apply text normalization
 device: "cuda"
 # Set true to reuse decoder keys/values, false to disable, or null to keep the checkpoint setting.
 use_kv_cache: null
 # Opt in to transformer compilation; adds startup cost. Benchmark warm latency on your GPU.
 compile_model: true
 # Experimental incremental codec decoding for the first spoken segment of each turn.
-stream_opening: false
+stream_opening: true
 # Optionally submit a short opening phrase before punctuation arrives (e.g. 6 words).
-first_segment_words: 3
+first_segment_words: null
 extra_separator:  # Punctuation used to split LLM text into TTS segments. Set to null to disable punctuation-based splitting.
   - ','
   - '\n'
