@@ -28,6 +28,7 @@ import subprocess
 import time
 import wave
 from pathlib import Path
+from threading import Event
 
 import nemo
 import numpy as np
@@ -76,7 +77,9 @@ def summarize(rows: list[dict]) -> dict:
     }
 
 
-def measure(service: MagpieTTSService, segments: list[str], seed: int) -> tuple[dict, np.ndarray]:
+def measure(
+    service: MagpieTTSService, segments: list[str], seed: int, stream_opening: bool = False
+) -> tuple[dict, np.ndarray]:
     """Time synchronous generation through CPU waveform delivery, including copies."""
     torch.manual_seed(seed)
     device = torch.device(service._device)
@@ -87,14 +90,28 @@ def measure(service: MagpieTTSService, segments: list[str], seed: int) -> tuple[
     first_chunk_ms = None
     chunks = []
     segment_ms = []
-    for segment in segments:
+    playback_end = None
+    playback_gap = 0.0
+
+    def collect(chunk):
+        nonlocal first_chunk_ms, playback_end, playback_gap
+        if chunk is None or not chunk.size:
+            return
+        now = time.perf_counter()
+        if first_chunk_ms is None:
+            first_chunk_ms = (now - start) * 1000
+            playback_end = now
+        playback_gap += max(0.0, now - playback_end)
+        playback_end = max(now, playback_end) + chunk.size / service._init_sample_rate
+        chunks.append(chunk)
+
+    for index, segment in enumerate(segments):
         segment_start = time.perf_counter()
-        for chunk in service._generate_audio(segment):
-            if chunk is None or not chunk.size:
-                continue
-            if first_chunk_ms is None:
-                first_chunk_ms = (time.perf_counter() - start) * 1000
-            chunks.append(chunk)
+        if index == 0 and stream_opening:
+            service._synthesize_opening(segment, collect, Event())
+        else:
+            for chunk in service._generate_audio(segment):
+                collect(chunk)
         segment_ms.append((time.perf_counter() - segment_start) * 1000)
     if device.type == "cuda":
         torch.cuda.synchronize(device)
@@ -112,6 +129,7 @@ def measure(service: MagpieTTSService, segments: list[str], seed: int) -> tuple[
         # does not start the pipeline, so use the explicit constructor rate.
         "audio_ms": audio.size / service._init_sample_rate * 1000,
         "samples": audio.size,
+        "estimated_playback_gap_ms": playback_gap * 1000,
         "segment_ms": segment_ms,
         "peak_allocated_mib": torch.cuda.max_memory_allocated(device) / 2**20 if device.type == "cuda" else 0,
     }, audio
@@ -149,6 +167,7 @@ def main():
     parser.add_argument(
         "--compile", dest="compile_model", action="store_true", help="Compile transformer forward passes"
     )
+    parser.add_argument("--stream-opening", action="store_true", help="Decode the opening segment incrementally")
     parser.add_argument("--segment-policy", choices=["whole", "sentence", "clause", "first-clause"], default="whole")
     parser.add_argument("--texts", type=Path, help="UTF-8 file with one utterance per nonempty line")
     parser.add_argument("--repeats", type=positive_int, default=10)
@@ -172,20 +191,21 @@ def main():
         apply_TN=args.apply_tn,
         use_kv_cache={"checkpoint": None, "on": True, "off": False}[args.kv_cache],
         compile_model=args.compile_model,
+        stream_opening=args.stream_opening,
     )
     initialization_ms = (time.perf_counter() - start) * 1000
     segmented = [asyncio.run(split_text(text, args.segment_policy)) for text in texts]
     # The constructor already warms up. Keep the first post-constructor request
     # separate from the warmed distributions; this is not cold-start inference.
-    first_request, _ = measure(service, segmented[0], args.seed)
+    first_request, _ = measure(service, segmented[0], args.seed, args.stream_opening)
     for segments in segmented:
         for _ in range(args.warmup_runs):
-            measure(service, segments, args.seed)
+            measure(service, segments, args.seed, args.stream_opening)
 
     rows = []
     for repeat in range(args.repeats):
         for text_index, segments in enumerate(segmented):
-            row, audio = measure(service, segments, args.seed + repeat)
+            row, audio = measure(service, segments, args.seed + repeat, args.stream_opening)
             row.update(text_index=text_index, repeat=repeat)
             rows.append(row)
             print(json.dumps(row), flush=True)
@@ -210,6 +230,7 @@ def main():
         "nemo_source": nemo_source(),
         "torch_cpu_threads": torch.get_num_threads(),
         "compile_model": args.compile_model,
+        "stream_opening": args.stream_opening,
         "use_kv_cache": service._model.use_kv_cache_for_inference,
         "language": args.language,
         "speaker": args.speaker,

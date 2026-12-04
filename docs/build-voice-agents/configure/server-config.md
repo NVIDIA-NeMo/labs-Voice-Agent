@@ -221,6 +221,7 @@ are `kokoro`, `fastpitch-hifigan`, and `magpie`. Refer to
 | `speed` | Speaking rate (Kokoro). |
 | `use_kv_cache` | Local Magpie decoder cache override. `null` preserves the checkpoint setting; `true` or `false` overrides it. |
 | `compile_model` | Local Magpie only. `false` by default; `true` compiles transformer forward passes on CUDA before warmup, increasing startup cost. |
+| `stream_opening` | Set to `true` in the local Magpie sub-configuration to stream the first spoken segment of each assistant reply. This experimental option defaults to `false`. |
 | `think_tokens` | Pair of markers whose enclosed span is skipped, so reasoning is never spoken. Set to `null` to think out loud. |
 | `extra_separator` | Configured punctuation used to chunk LLM output into TTS segments. Omit `,` to disable comma splitting; the aggregator does not add omitted separators. |
 | `first_segment_words` | Set a positive integer to send the opening segment to TTS after that many complete, whitespace-delimited words. Punctuation can split it earlier. Later segments follow ordinary segmentation. The default is `null`. |

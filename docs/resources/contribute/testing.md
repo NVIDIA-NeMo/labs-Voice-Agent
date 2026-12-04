@@ -107,6 +107,7 @@ The script accepts the following options:
 | `--apply-tn` | Disabled | Enable text normalization. |
 | `--kv-cache` | `checkpoint` | Preserve the checkpoint setting, or override it with `on` or `off`. |
 | `--compile` | Disabled | Opt in to transformer compilation on CUDA before model warmup. |
+| `--stream-opening` | Disabled | Decode the opening segment incrementally and time its first PCM block. |
 | `--segment-policy` | `whole` | Select `whole`, `sentence`, `clause`, or `first-clause`. |
 | `--texts` | Three built-in utterances | UTF-8 file containing one utterance per nonempty line. |
 | `--repeats` | `10` | Measured repetitions per utterance. |
@@ -140,10 +141,12 @@ splitting until the first emitted segment, then uses sentence punctuation. `whol
 utterance as one segment.
 
 These measurements exclude language-model text arrival, the service worker queue, network transport,
-and playback. The worker consumes the full audio generator for a request before returning its chunks.
-A lower `first_chunk_ms` in a segmented benchmark does not establish native audio streaming or
-conversation latency. For the runtime behavior, refer to
-[Text to Speech](../../about/core-concepts/speech-pipeline/tts.md).
+and playback. By default, `first_chunk_ms` measures time to a complete segment. Add `--stream-opening` to measure
+time to the first emitted PCM. Short segments can finish before the incremental decoder has enough
+codec frames and lookahead to emit a block. The per-request `estimated_playback_gap_ms` sums the time that
+immediate playback would run out of samples after the first block. For more about the
+first spoken segment of a reply, refer to
+[Magpie-Specific Keys](../../about/core-concepts/speech-pipeline/tts.md#magpie-specific-keys).
 
 ## Markers
 
