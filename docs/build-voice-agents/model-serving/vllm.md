@@ -58,7 +58,7 @@ The `start_vllm_on_init` setting determines whether the voice-agent process owns
 
 | `start_vllm_on_init` | Behavior | Ships with |
 | --- | --- | --- |
-| `false` | You run `vllm serve` in a separate terminal. The agent connects to `base_url`. | `nemotron_3.5_lightning.yaml`, `nemotron_3.5_lightning_think.yaml`, `nemotron_nano_v3.yaml`, `nemotron_nano_v3_think.yaml`, both `*_omni*.yaml`, and the eval configs under `evaluation/server_configs/` |
+| `false` | You run `vllm serve` in a separate terminal. The agent connects to `base_url`. | `nemotron_3.5_lightning.yaml`, `nemotron_3.5_lightning_think.yaml`, `nemotron_labs_dory.yaml`, `nemotron_labs_dory_think.yaml`, `nemotron_nano_v3.yaml`, `nemotron_nano_v3_think.yaml`, both `*_omni*.yaml`, and the eval configs under `evaluation/server_configs/` |
 | `true` | `VLLMService.__init__` spawns `vllm serve` and blocks until the server reports the model. | `nemotron_nano_v2.yaml`, `qwen3-8B.yaml`, `qwen2.5-7B.yaml`, `llama3.1-8B-instruct.yaml`, `hf_llm_generic.yaml` |
 
 Because the shipped default sets `false`, running `python server.py` by itself does not produce a working
@@ -78,7 +78,8 @@ vllm serve nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 \
     --gpu-memory-utilization 0.8 \
     --enable-auto-tool-choice \
     --tool-call-parser qwen3_coder \
-    --reasoning-parser nemotron_v3
+    --reasoning-parser nemotron_v3 \
+    --reasoning-config '{"reasoning_start_str": "<think>", "reasoning_end_str": "\nI have to finalize the answer now.</think>"}'
 ```
 
 Wait until vLLM reports it is serving, then confirm the model ID that the agent requests:
@@ -102,11 +103,11 @@ Notes on individual flags:
 - `--gpu-memory-utilization 0.8` leaves headroom on the same GPU for ASR, diarization, and TTS. Lower it if
   those models fail to allocate.
 
-vLLM derives the reasoning delimiters from the parser, so no shipped config sets them. Override both with
+vLLM derives the reasoning delimiters from the parser by default. Override both with
 `--reasoning-config` when a checkpoint closes its reasoning span with a non-standard string:
 
 ```bash
-vllm serve nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 \
+vllm serve serve nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4 \
     --reasoning-parser nemotron_v3 \
     --reasoning-config '{"reasoning_start_str": "<think>", "reasoning_end_str": "\nI have to finalize the answer now.</think>"}'
 ```
@@ -119,6 +120,52 @@ spoken response or ignores the thinking budget.
 `enable_thinking: True` under `vllm_generation_params.extra.extra_body.chat_template_kwargs`,
 `max_new_tokens` raised from 1024 to 4096, and a new `thinking_budget: 2048` forwarded as
 `thinking_token_budget`.
+
+### Run Nemotron Labs Dory
+
+Select Dory in the `llm` block of your server configuration.
+
+```yaml
+llm:
+  model: nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4
+  model_config: ./server_configs/llm_configs/nemotron_labs_dory.yaml
+```
+
+To enable reasoning, change `model_config` to `./server_configs/llm_configs/nemotron_labs_dory_think.yaml`.
+Both configurations use the same vLLM server flags. The thinking configuration allows 4,096 completion tokens,
+with up to 2,048 for reasoning. Keep `--reasoning-config` in the launch command so vLLM uses Dory's closing
+delimiter when the reasoning budget runs out.
+
+From the repository root, start the project's locked vLLM server with two recurrent loops.
+
+For details on loop count, refer to the [Dory model card](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4#choosing-the-loop-count).
+
+```bash
+uv run --locked vllm serve nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4 \
+    --hf-overrides '{"n_recurrent_loops":2,"recurrent_kv_cache_mode":"per_loop"}' \
+    --trust-remote-code --max-num-seqs 1 --gpu-memory-utilization 0.4 \
+    --max-model-len 100000 --enable-prefix-caching --async-scheduling \
+    --tool-call-parser qwen3_coder --enable-auto-tool-choice \
+    --reasoning-parser nemotron_v3 \
+    --reasoning-config '{"reasoning_start_str":"<think>","reasoning_end_str":"\nI have to finalize the answer now.</think>"}'
+```
+
+When `curl -s http://localhost:8000/v1/models` lists the Dory model ID, start the voice agent in a second
+terminal. From the repository root, run the following commands.
+
+```bash
+cd examples/generic_voice_agent/server
+uv run --locked python server.py
+```
+
+To let the agent launch vLLM, set `start_vllm_on_init: true` in the selected Dory sub-configuration.
+Then run only the voice agent command above. The pipeline starts the project's vLLM executable with the
+flags in `vllm_server_params`.
+
+The agent builds the argument list with Python's `vllm_server_params.split()`, which splits on whitespace.
+In both Dory YAML files, `\u0020` encodes each space in the closing delimiter so the JSON value for
+`--reasoning-config` stays in one argument. vLLM decodes each escape to a literal space when it parses the JSON.
+In the manual command above, Bash's single quotes keep the JSON in one argument, so you can write the spaces directly.
 
 ## Let the Agent Start vLLM
 

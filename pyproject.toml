@@ -40,9 +40,9 @@ dependencies = [
     "pipecat-ai[websocket,tracing]==1.6.0",
     # LLM backends
     "transformers>=5.8.0",
-    # vLLM 0.32 uses PyTorch 2.13. Newer vLLM releases require Pillow 13, outside Pipecat 1.6's range.
+    # vLLM 0.33 supports Dory and requires PyTorch 2.14 and Pillow 13.
     # The torch override below hides vLLM's exact torch requirement from the resolver.
-    "vllm>=0.32.0,<0.33",
+    "vllm>=0.33.0,<0.34",
     "openai",
     # TTS backends and audio processing
     "kokoro",
@@ -180,17 +180,18 @@ torch-backend = "cu130"
 
 # Preserve package minimums while honoring the selected packages' upper bounds.
 constraint-dependencies = [
-    "pillow>=12.2.0",
     "setuptools>=79.0.0",
 ]
 
-# Force patched versions for known CVEs
+# Package compatibility and security overrides
 override-dependencies = [
+    # Pipecat 1.6 declares Pillow <13; this uv override is required for vLLM 0.33.
+    "pillow==13.0.0",
     # uv applies a git dependency's own [tool.uv.sources], and NeMo Speech main maps torch to its CPU wheel index
     # unless one of its cu12/cu13 extras is enabled. Re-declaring torch here drops that source, so torch keeps
     # resolving from PyPI with its CUDA 13 runtime wheels. Keep it equal to the locked vLLM's torch pin (see the
     # vllm dependency above).
-    "torch==2.13.0",
+    "torch==2.14.0",
     # Same mechanism: NeMo Speech main sources nltk from its v3.10.0-rc1 git tag, which lacks the downloader and
     # data-loading security fixes of the 3.10.0 release. Re-declaring it keeps nltk on the PyPI release.
     "nltk>=3.10.0",

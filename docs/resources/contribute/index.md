@@ -61,13 +61,14 @@ with `source .venv/bin/activate`. Review these constraints:
 - **The default install pulls CUDA 13.0 wheels** (`torch-backend = "cu130"` under `[tool.uv]`). Edit that key
   in `pyproject.toml` before syncing if you need `cu128`, `cu124`, or CPU-only. Refer to
   [Installation](../../get-started/installation.md).
-- **Match the PyTorch override to vLLM.** The `torch==2.13.0` override hides vLLM's exact PyTorch requirement
-  from the resolver. When upgrading vLLM, check its PyTorch requirement and update the override if needed.
-  The `vllm>=0.32.0,<0.33` range works with Pipecat 1.6.0's Pillow requirement. vLLM 0.33.0 requires
-  `Pillow>=13`, and Pipecat 1.6.0 requires `Pillow<13`.
-- **Preserve upstream dependency bounds.** The `constraint-dependencies` entries set minimum versions
-  for `pillow` and `setuptools` while the resolver applies upstream upper bounds. The direct
-  `transformers` requirement also resolves within vLLM's declared range.
+- **Match the PyTorch override to vLLM.** The project accepts `vllm>=0.33.0,<0.34`. The lockfile selects
+  vLLM 0.33.0, which requires PyTorch 2.14.0. When upgrading vLLM, check its exact PyTorch requirement
+  before updating the `torch` override and regenerating the lockfile.
+- **Review the Pillow override when upgrading Pipecat or vLLM.** vLLM 0.33.0 requires Pillow 13 or newer.
+  The uv override pins Pillow 13.0.0 above Pipecat 1.6.0's declared upper bound. Test Pipecat's image
+  handling when changing this pin.
+- **Preserve upstream bounds for other constraints.** The `setuptools` constraint sets a minimum version.
+  The direct `transformers` requirement also resolves within vLLM's declared range.
 
 ### Refresh the NeMo Speech Lock
 

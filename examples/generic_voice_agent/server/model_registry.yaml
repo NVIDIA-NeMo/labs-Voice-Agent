@@ -5,6 +5,10 @@
 # which is tested to work as expected, otherwise you need to mamually modify the llm yaml to enable their reasoning mode.
 
 llm_models:
+  "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-NVFP4":
+    yaml_id: "nemotron_labs_dory.yaml"
+    reasoning_supported: true
+
   "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4":
     yaml_id: "nemotron_3.5_lightning.yaml"
     reasoning_supported: true
