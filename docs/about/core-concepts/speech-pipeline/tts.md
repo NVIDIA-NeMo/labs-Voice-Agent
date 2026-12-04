@@ -126,7 +126,9 @@ in the selected TTS sub-configuration:
 extra_separator: [".", "?", "!", ";", "\n"]
 ```
 
-The shipped separator lists still include commas, so their splitting behavior is unchanged.
+For example, Magpie can normalize the date in `July 4, 2026` as a single phrase when the comma stays
+inside its input segment. Use the separator list above and keep `first_segment_words: null` to preserve
+the date even at the start of a reply.
 With `first_segment_words: null` and `use_legacy_eos_detection: false`, setting `extra_separator: null` disables punctuation-based
 splitting and leaves buffered text for the final flush.
 
@@ -182,13 +184,47 @@ The following settings control local Magpie synthesis and inference behavior.
 | --- | --- | --- |
 | `language` | `en` | Language code passed to `do_tts`. |
 | `speaker` | `Sofia` | One of `Sofia`, `Aria`, `John`, `Jason`, or `Leo`. An unknown name raises `ValueError` at construction. |
-| `apply_TN` | `false` | Run the model's text normalization before synthesis. |
+| `apply_TN` | `true` | Enable the model's text normalization before synthesis. Magpie needs the `nemo-text-processing` package in the server environment. |
 | `use_kv_cache` | `null` | Preserve the checkpoint's decoder key-value (KV) cache setting. Set `true` or `false` to override it. |
 | `compile_model` | `false` | Opt in to `torch.compile` for transformer forward passes. Requires a CUDA device. |
 | `stream_opening` | `false` | Enable experimental audio streaming for the first spoken segment of each assistant reply. |
 
 Set these keys in the selected Magpie sub-configuration; its values override the top-level `tts` block.
-For example, keep checkpoint cache behavior and enable compilation with the following settings:
+
+### Text Normalization
+
+To normalize written dates, amounts, and other text, install the optional normalizer in the voice agent's environment.
+If Pynini provides a wheel for your platform, run the following command from the repository root.
+
+```bash
+uv sync --locked --group magpie-tn
+```
+
+On Linux ARM64, uv builds Pynini from source. The build requires a C++17 compiler and OpenFst 1.8.3
+headers and libraries with the grammar extensions enabled (`--enable-grm`).
+For example, use Conda to install OpenFst into a dedicated directory. Leave the Conda environment inactive
+and run uv from the repository root.
+
+```bash
+fst_prefix="$HOME/.local/share/voice-agent/openfst-1.8.3"
+conda create --yes --override-channels -c conda-forge --prefix "$fst_prefix" 'openfst=1.8.3'
+CPLUS_INCLUDE_PATH="$fst_prefix/include" LIBRARY_PATH="$fst_prefix/lib" \
+    LDFLAGS="-Wl,-rpath,$fst_prefix/lib -L$fst_prefix/lib" \
+    uv sync --locked --group magpie-tn
+```
+
+Keep the OpenFst directory in place so the compiled extension can load its shared libraries.
+Include `--group magpie-tn` in subsequent `uv sync` commands to retain the normalizer.
+Refer to the [Pynini build requirements](https://pypi.org/project/pynini/2.1.6.post1/#dependencies).
+
+Set `apply_TN: true` and restart the server. During warmup, look for
+`Initialized text normalizer for language: en` when using English. If NeMo cannot import the normalizer,
+it logs `Skipping text normalization` and continues synthesizing the original text. The
+`Generating TTS [...]` debug line shows the input segment before normalization, so digits there are expected.
+
+### Inference Options
+
+To keep checkpoint cache behavior and enable compilation, use the following settings.
 
 ```yaml
 use_kv_cache: null

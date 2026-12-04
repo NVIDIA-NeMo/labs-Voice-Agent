@@ -87,6 +87,8 @@ dev = [
 ]
 
 [dependency-groups]
+# NeMo's TTS extra omits text normalization on ARM, where Pynini needs OpenFst.
+magpie-tn = ["nemo-text-processing==1.2.0"]
 test = [
     "coverage[toml]>=7.8.1",
     "pytest>=8",
