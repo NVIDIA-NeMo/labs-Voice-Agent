@@ -29,16 +29,13 @@ async def _collect(generator):
 
 
 class _Queue:
-    def __init__(self, service, outcome=None, error=None):
-        self.service, self.outcome, self.error = service, outcome, error
+    def __init__(self, error=None):
+        self.error = error
 
     async def put(self, request):
         if self.error:
             raise self.error
-        if request is None:
-            return
-        _, request_id = request
-        await self.service._pending_requests[request_id].put(self.outcome)
+        await asyncio.to_thread(request)
 
 
 def _service(outcome, **kwargs):
@@ -47,12 +44,24 @@ def _service(outcome, **kwargs):
     service._think_tokens = kwargs.get("think_tokens")
     service._have_seen_think_tokens = False
     service._ignore_strings = kwargs.get("ignore_strings")
-    service._pending_requests = {}
     service._audio_logger = kwargs.get("audio_logger")
     service._model_name = "fake"
     service._sample_rate = 16000
     service._chunk_size = 4
-    service._tts_queue = _Queue(service, outcome=outcome, error=kwargs.get("queue_error"))
+    service._tts_queue = _Queue(kwargs.get("queue_error"))
+
+    def generate(text):
+        status, data = outcome
+        if status == "error":
+            raise data
+        if data is None:
+            raise ValueError("no audio returned")
+        if isinstance(data, list):
+            yield from data
+        else:
+            yield data
+
+    service._generate_audio = generate
 
     async def noop(*args, **kw):
         return None
@@ -73,7 +82,6 @@ def test_run_tts_streams_list_chunks_and_logs_audio():
     assert isinstance(frames[-1], TTSStoppedFrame)
     assert sum(isinstance(frame, TTSAudioRawFrame) for frame in frames) >= 2
     assert logger.turns == ["agent"] and logger.logs[0]["text"] == "hello"
-    assert service._pending_requests == {}
 
 
 def test_run_tts_single_audio_errors_and_empty_results():
@@ -102,3 +110,31 @@ def test_think_tokens_special_strings_and_byte_conversion():
     assert service._convert_to_bytes(memoryview(b"z")) == b"z"
     frames = asyncio.run(_collect(service.run_tts("<think>hidden", "ctx")))
     assert frames == [None]
+
+
+def test_first_pcm_arrives_while_worker_is_active_and_close_cancels_request():
+    async def run():
+        service = _service(None)
+        jobs = service._tts_queue = asyncio.Queue()
+        stopped = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def synthesize(text, emit, cancelled):
+            emit(b"\x01\x00")
+            assert cancelled.wait(timeout=5)
+            loop.call_soon_threadsafe(stopped.set)
+
+        service._synthesize = synthesize
+        stream = service.run_tts("hello", "ctx")
+        assert isinstance(await anext(stream), TTSStartedFrame)
+        first = asyncio.create_task(anext(stream))
+        job = await asyncio.wait_for(jobs.get(), timeout=2)
+        worker = asyncio.create_task(asyncio.to_thread(job))
+        frame = await asyncio.wait_for(first, timeout=2)
+        assert frame.audio == b"\x01\x00" and frame.context_id == "ctx"
+        assert not worker.done()
+        await stream.aclose()
+        await asyncio.wait_for(worker, timeout=2)
+        assert stopped.is_set()
+
+    asyncio.run(run())

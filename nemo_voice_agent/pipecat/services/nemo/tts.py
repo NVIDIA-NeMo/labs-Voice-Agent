@@ -14,11 +14,10 @@
 # limitations under the License.
 
 import asyncio
-import inspect
 import os
-import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime
+from threading import Event
 from typing import Iterator, List, Optional
 
 import numpy as np
@@ -102,8 +101,6 @@ class BaseNemoTTSService(TTSService, ToolCallingMixin):
         self._processing_task = None
         self._processing_running = False
 
-        # Track pending requests with their response queues
-        self._pending_requests = {}
         self._have_seen_think_tokens = False
 
         self._initialize_tool_calling()
@@ -177,38 +174,7 @@ class BaseNemoTTSService(TTSService, ToolCallingMixin):
                         logger.debug("Received stop signal in TTS background processor")
                         break
 
-                    text, request_id = request
-                    logger.debug(f"Processing TTS request for text: [{text}]")
-
-                    # Get the response queue for this request
-                    response_queue = None
-                    future = asyncio.run_coroutine_threadsafe(
-                        self._get_response_queue(request_id), self.get_event_loop()
-                    )
-                    response_queue = future.result()
-
-                    if response_queue is None:
-                        logger.warning(f"No response queue found for request {request_id}")
-                        continue
-
-                    # Process TTS generation
-                    try:
-                        # Consume the generator completely in background thread to avoid blocking main event loop
-                        # _generate_audio yields audio chunks, so we collect them into a list
-                        audio_chunks = []
-                        for audio_chunk in self._generate_audio(text):
-                            audio_chunks.append(audio_chunk)
-
-                        # Send the list of audio chunks to the waiting request
-                        asyncio.run_coroutine_threadsafe(
-                            response_queue.put(("success", audio_chunks)),
-                            self.get_event_loop(),
-                        )
-                    except Exception as e:
-                        logger.error(f"Error in TTS generation: {e}")
-                        # Send error directly to the waiting request
-                        asyncio.run_coroutine_threadsafe(response_queue.put(("error", e)), self.get_event_loop())
-
+                    request()
                 except Exception as e:
                     logger.error(f"Error in background TTS processor: {e}")
 
@@ -217,9 +183,16 @@ class BaseNemoTTSService(TTSService, ToolCallingMixin):
         finally:
             logger.debug("Background TTS processor stopped")
 
-    async def _get_response_queue(self, request_id: str):
-        """Get the response queue for a specific request."""
-        return self._pending_requests.get(request_id)
+    def _select_synthesizer(self, context_id):
+        return self._synthesize
+
+    def _synthesize(self, text, emit, cancelled):
+        # Preserve whole-request delivery for the existing backends. The
+        # streaming Magpie producer overrides this path on the opening segment.
+        for chunk in list(self._generate_audio(text)):
+            if chunk is None or cancelled.is_set():
+                break
+            emit(chunk)
 
     async def _processing_task_handler(self):
         """Handler for background processing task."""
@@ -308,111 +281,73 @@ class BaseNemoTTSService(TTSService, ToolCallingMixin):
 
         if self._ignore_strings is not None:
             text = self._drop_special_tokens(text)
+            if not text.strip():
+                yield None
+                return
 
         logger.debug(f"{self}: Generating TTS [{text}]")
 
         try:
             await self.start_ttfb_metrics()
-            yield TTSStartedFrame()
+            yield TTSStartedFrame(context_id=context_id)
 
             # Increment turn index at the start of agent speaking (only if speaker changed)
             if self._audio_logger is not None:
                 self._audio_logger.increment_turn_index(speaker="agent")
 
-            # Generate unique request ID
+            responses = asyncio.Queue()
+            cancelled = Event()
+            loop = asyncio.get_running_loop()
+            synthesize = self._select_synthesizer(context_id)
 
-            request_id = str(uuid.uuid4())
+            def emit(chunk):
+                if not cancelled.is_set():
+                    loop.call_soon_threadsafe(responses.put_nowait, chunk)
 
-            # Create response queue for this specific request
-            request_queue = asyncio.Queue()
-            self._pending_requests[request_id] = request_queue
+            def produce():
+                if cancelled.is_set():
+                    return
+                try:
+                    synthesize(text, emit, cancelled)
+                except Exception as exc:
+                    emit(exc)
+                finally:
+                    emit(None)
 
             try:
-                # Queue the TTS request for background processing
-                await self._tts_queue.put((text, request_id))
-
-                # Wait for the result directly from our request queue
-                result = await request_queue.get()
-                status, data = result
-
-                if status == "error":
-                    logger.error(f"{self} TTS generation error: {data}")
-                    yield ErrorFrame(error=f"TTS generation error: {str(data)}")
-                    return
-
-                audio_result = data
-                if audio_result is None:
-                    logger.error(f"{self} TTS model returned None for text: [{text}]")
-                    yield ErrorFrame(error="TTS generation failed - no audio returned")
-                    return
-
+                await self._tts_queue.put(produce)
                 await self.start_tts_usage_metrics(text)
-
-                # Collect all audio for logging
-                all_audio_bytes = b""
-                # Capture the start time when TTS begins (not when it ends)
-                if self._audio_logger is not None and self._audio_logger.first_audio_timestamp is None:
-                    self._audio_logger.first_audio_timestamp = datetime.now()
-
-                # Process the audio result (same as before)
-                if (
-                    inspect.isgenerator(audio_result)
-                    or isinstance(audio_result, list)
-                    or (hasattr(audio_result, "__iter__") and hasattr(audio_result, "__next__"))
-                ):
-                    # Handle generator/list case
-                    first_chunk = True
-                    for audio_chunk in audio_result:
-                        if first_chunk:
-                            await self.stop_ttfb_metrics()
-                            first_chunk = False
-                            # Capture start time on first chunk
-                            if self._audio_logger is not None:
-                                tts_start_time = self._audio_logger.get_time_from_start_of_session()
-
-                        if audio_chunk is None:
-                            break
-
-                        audio_bytes = self._convert_to_bytes(audio_chunk)
-                        all_audio_bytes += audio_bytes
-                        chunk_size = self.chunk_size
-                        for i in range(0, len(audio_bytes), chunk_size):
-                            audio_chunk_bytes = audio_bytes[i : i + chunk_size]
-                            if not audio_chunk_bytes:
-                                break
-
-                            frame = TTSAudioRawFrame(
-                                audio=audio_chunk_bytes,
-                                sample_rate=self.sample_rate,
-                                num_channels=1,
-                            )
-                            yield frame
-
-                        # Yield control to event loop after each audio chunk
-                        await asyncio.sleep(0)
-                else:
-                    # Handle single result case
-                    await self.stop_ttfb_metrics()
-                    # Capture start time for single result
+                all_audio_bytes = bytearray()
+                first_chunk = True
+                while (chunk := await responses.get()) is not None:
+                    if isinstance(chunk, Exception):
+                        raise chunk
+                    audio_bytes = self._convert_to_bytes(chunk)
+                    if not audio_bytes:
+                        continue
+                    if first_chunk:
+                        await self.stop_ttfb_metrics()
+                        first_chunk = False
+                        if self._audio_logger is not None:
+                            tts_start_time = self._audio_logger.get_time_from_start_of_session()
+                            if self._audio_logger.first_audio_timestamp is None:
+                                self._audio_logger.first_audio_timestamp = datetime.now()
                     if self._audio_logger is not None:
-                        tts_start_time = self._audio_logger.get_time_from_start_of_session()
-                    audio_bytes = self._convert_to_bytes(audio_result)
-                    all_audio_bytes = audio_bytes
-
-                    chunk_size = self.chunk_size
-                    for i in range(0, len(audio_bytes), chunk_size):
-                        chunk = audio_bytes[i : i + chunk_size]
-                        if not chunk:
-                            break
-
-                        frame = TTSAudioRawFrame(audio=chunk, sample_rate=self.sample_rate, num_channels=1)
-                        yield frame
+                        all_audio_bytes.extend(audio_bytes)
+                    for offset in range(0, len(audio_bytes), self.chunk_size):
+                        yield TTSAudioRawFrame(
+                            audio=audio_bytes[offset : offset + self.chunk_size],
+                            sample_rate=self.sample_rate,
+                            num_channels=1,
+                            context_id=context_id,
+                        )
+                    await asyncio.sleep(0)
 
                 # Log the complete audio if logger is available
                 if self._audio_logger is not None and all_audio_bytes:
                     try:
                         self._audio_logger.log_agent_audio(
-                            audio_data=all_audio_bytes,
+                            audio_data=bytes(all_audio_bytes),
                             text=text,
                             sample_rate=self.sample_rate,
                             num_channels=1,
@@ -424,12 +359,10 @@ class BaseNemoTTSService(TTSService, ToolCallingMixin):
                     except Exception as e:
                         logger.warning(f"Failed to log agent audio: {e}")
 
-                yield TTSStoppedFrame()
+                yield TTSStoppedFrame(context_id=context_id)
 
             finally:
-                # Clean up the pending request
-                if request_id in self._pending_requests:
-                    del self._pending_requests[request_id]
+                cancelled.set()
 
         except Exception as e:
             logger.exception(f"{self} error generating TTS: {e}")
@@ -860,6 +793,7 @@ class MagpieTTSService(BaseNemoTTSService):
         device: str = "cuda",
         use_kv_cache: Optional[bool] = None,
         compile_model: bool = False,
+        stream_opening: bool = False,
         **kwargs,
     ):
         if speaker not in self.SPEAKER_MAP:
@@ -871,6 +805,10 @@ class MagpieTTSService(BaseNemoTTSService):
         if compile_model and torch.device(device).type != "cuda":
             raise ValueError("Magpie compilation requires a CUDA device")
         self._use_kv_cache = use_kv_cache
+        if not isinstance(stream_opening, bool):
+            raise ValueError("stream_opening must be true or false")
+        self._stream_opening = stream_opening
+        self._last_stream_context = None
         self._compile_model = compile_model
         self._language = language
         self._current_speaker = speaker
@@ -880,10 +818,15 @@ class MagpieTTSService(BaseNemoTTSService):
     def _setup_model(self):
         from nemo.collections.tts.models import MagpieTTSModel
 
+        model_cls = MagpieTTSModel
+        if self._stream_opening:
+            from nemo_voice_agent.pipecat.services.nemo.streaming_magpie import StreamingMagpieTTSModel
+
+            model_cls = StreamingMagpieTTSModel
         if self._model_name.endswith(".nemo"):
-            model = MagpieTTSModel.restore_from(self._model_name, map_location=torch.device(self._device))
+            model = model_cls.restore_from(self._model_name, map_location=torch.device(self._device))
         else:
-            model = MagpieTTSModel.from_pretrained(self._model_name, map_location=torch.device(self._device))
+            model = model_cls.from_pretrained(self._model_name, map_location=torch.device(self._device))
         model.eval()
 
         if self._use_kv_cache is not None:
@@ -912,6 +855,23 @@ class MagpieTTSService(BaseNemoTTSService):
             )
         torch.cuda.empty_cache()
         return model
+
+    def _select_synthesizer(self, context_id):
+        turn_id = self._turn_context_id or context_id
+        if self._stream_opening and turn_id != self._last_stream_context:
+            self._last_stream_context = turn_id
+            return self._synthesize_opening
+        return super()._select_synthesizer(context_id)
+
+    def _synthesize_opening(self, text, emit, cancelled):
+        self._model.stream_tts(
+            text,
+            emit,
+            cancelled,
+            language=self._language,
+            apply_TN=self._apply_TN,
+            speaker_index=self.SPEAKER_MAP[self._current_speaker],
+        )
 
     def _generate_audio(self, text: str) -> Iterator[np.ndarray]:
         audio, audio_len = self._model.do_tts(
@@ -1009,6 +969,7 @@ def get_tts_service_from_config(config: DictConfig, audio_logger: Optional[Audio
             speaker=config.get("speaker", "Sofia"),
             apply_TN=config.get("apply_TN", False),
             use_kv_cache=config.get("use_kv_cache", None),
+            stream_opening=config.get("stream_opening", False),
             compile_model=config.get("compile_model", False),
             device=device,
             think_tokens=config.get("think_tokens", None),

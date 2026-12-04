@@ -97,6 +97,7 @@ def test_compiled_modules_are_warmed_and_used_in_the_worker_thread(monkeypatch, 
 @pytest.mark.parametrize(
     "kwargs,message",
     [
+        ({"stream_opening": "false"}, "stream_opening"),
         ({"compile_model": "false"}, "compile_model"),
         ({"compile_model": True, "device": "cpu"}, "CUDA"),
         ({"use_kv_cache": "false"}, "use_kv_cache"),
@@ -109,10 +110,11 @@ def test_invalid_inference_settings_fail_before_loading(kwargs, message):
 
 def test_factory_forwards_magpie_inference_settings(monkeypatch):
     monkeypatch.setattr("nemo_voice_agent.pipecat.services.nemo.tts.MagpieTTSService", lambda **kwargs: kwargs)
-    config = {"type": "nemo", "model": "magpie", "use_kv_cache": True, "compile_model": True}
+    config = {"type": "nemo", "model": "magpie", "use_kv_cache": True, "compile_model": True, "stream_opening": True}
     result = get_tts_service_from_config(config)
     assert result["use_kv_cache"] is True
     assert result["compile_model"] is True
+    assert result["stream_opening"] is True
 
 
 def test_benchmark_segmentation_preserves_text_and_numeric_punctuation():
@@ -149,3 +151,80 @@ def test_synchronous_benchmark_uses_constructor_rate_before_pipeline_start():
     row, audio = _benchmark.measure(service, ["Hello"], seed=1)
     assert row["audio_ms"] == 100
     assert audio.size == 1600
+
+
+def test_only_first_spoken_segment_of_each_turn_uses_streaming():
+    service = MagpieTTSService.__new__(MagpieTTSService)
+    service._stream_opening = True
+    service._last_stream_context = None
+    service._turn_context_id = "turn1"
+    assert service._select_synthesizer("sentence1") == service._synthesize_opening
+    assert service._select_synthesizer("sentence2") == service._synthesize
+    service._turn_context_id = "turn2"
+    assert service._select_synthesizer("sentence3") == service._synthesize_opening
+
+
+def test_streaming_codec_windows_preserve_samples_eos_and_native_chunk_tail():
+    from threading import Event
+
+    from nemo_voice_agent.pipecat.services.nemo.streaming_magpie import StreamingMagpieTTSModel
+
+    # Codec assigns one distinct sample to each frame. Exercise sliding windows,
+    # an EOS inside a stacked step, and final full decode after a native text split.
+    model = StreamingMagpieTTSModel.__new__(StreamingMagpieTTSModel)
+    torch.nn.Module.__init__(model)
+    model.codec_model_samples_per_frame = 1
+    model.frame_stacking_factor = 2
+    model.detect_eos = lambda codes, *_: 1 if codes[0, -1].item() == 41 else float("inf")
+    model.inference_parameters = SimpleNamespace(forceful_chunk_end_threshold=10)
+    sizes = []
+
+    def decode(codes, lens):
+        sizes.append(int(lens[0]))
+        return codes[:, 0].float(), lens, codes
+
+    model._codec_helper = SimpleNamespace(codes_to_audio=decode)
+
+    def synthesize(text, **kwargs):
+        for base, steps in [(0, 21), (41, 4)]:
+            state = SimpleNamespace(end_indices={}, overall_idx=0)
+            ends, lengths = {}, {}
+            for step in range(steps):
+                codes = torch.arange(base + step * 2, base + step * 2 + 2).reshape(1, 1, 2)
+                model._check_eos_and_update_state(state, codes, codes, ends, lengths, {}, [base > 0], None, step, 1)
+        return torch.arange(49).float()[None, :], torch.tensor([49])
+
+    model.do_tts = synthesize
+    actual = []
+    model.stream_tts("sample", actual.append, Event())
+    assert len(actual) > 2
+    assert max(sizes) <= 24
+    np.testing.assert_array_equal(np.concatenate(actual), np.arange(49))
+    cancelled = Event()
+    cancelled.set()
+    with pytest.raises(InterruptedError):
+        model.stream_tts("cancelled", actual.append, cancelled)
+    # A normal synthesis after cancellation does not invoke the former callback.
+    model.do_tts("ordinary")
+
+
+def test_benchmark_streaming_measures_first_pcm_and_only_streams_the_opening():
+    calls = []
+
+    def opening(text, emit, cancelled):
+        calls.append(text)
+        emit(np.ones(80, dtype=np.float32))
+        emit(np.zeros(80, dtype=np.float32))
+
+    service = SimpleNamespace(
+        _device="cpu",
+        _init_sample_rate=16000,
+        _synthesize_opening=opening,
+        _generate_audio=lambda text: iter([np.zeros(160, dtype=np.float32)]),
+    )
+    row, audio = _benchmark.measure(service, ["First.", "Second."], seed=1, stream_opening=True)
+    assert calls == ["First."]
+    assert row["first_chunk_ms"] <= row["total_ms"]
+    assert row["estimated_playback_gap_ms"] >= 0
+    assert row["audio_ms"] == 20
+    assert audio.size == 320

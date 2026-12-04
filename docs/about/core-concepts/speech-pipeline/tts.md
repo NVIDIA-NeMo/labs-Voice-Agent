@@ -185,6 +185,7 @@ The following settings control local Magpie synthesis and inference behavior.
 | `apply_TN` | `false` | Run the model's text normalization before synthesis. |
 | `use_kv_cache` | `null` | Preserve the checkpoint's decoder key-value (KV) cache setting. Set `true` or `false` to override it. |
 | `compile_model` | `false` | Opt in to `torch.compile` for transformer forward passes. Requires a CUDA device. |
+| `stream_opening` | `false` | Enable experimental audio streaming for the first spoken segment of each assistant reply. |
 
 Set these keys in the selected Magpie sub-configuration; its values override the top-level `tts` block.
 For example, keep checkpoint cache behavior and enable compilation with the following settings:
@@ -205,10 +206,22 @@ loading. Compilation adds startup cost, so it is disabled by default.
 A checkpoint's cache setting is not a universal speed optimization. Benchmark cache overrides and
 compilation separately on your GPU with representative text before selecting settings.
 
-Local Magpie generates a complete waveform for each input text segment. The background worker consumes
-the full generator before returning audio chunks for that request. These options affect synthesis;
-they do not enable native audio streaming. For reproducible timing, refer to
+For reproducible synthesis timing, refer to
 [Benchmark Local Magpie Synthesis](../../../resources/contribute/testing.md#benchmark-local-magpie-synthesis).
+
+By default, local Magpie synthesizes each complete text segment before returning its audio. To try
+experimental streaming, set `stream_opening: true` in `tts_configs/magpie_tts_multilingual_357m.yaml`.
+For the first spoken segment of each assistant reply, Magpie decodes blocks of eight codec frames
+during generation of the first native text chunk. It retains neighboring codec frames for waveform
+context and uses the full decode for the tail. Playback can begin before Magpie finishes synthesizing that segment. Magpie uses ordinary
+whole-segment synthesis for the rest of the reply.
+
+In a local RTX PRO 6000 Blackwell test with compilation enabled and the ordinary punctuation
+boundaries, two long English replies took about one second from the first simulated LLM word to the
+first service PCM frame, compared with about three seconds with streaming disabled (three repetitions).
+Total elapsed time increased by about 0.9 seconds. A short greeting saw little difference. In a separate
+eager test with nine-word openings, the probe estimated playback gaps for both long replies. Measure first audio, gaps, and the sound at block boundaries on your
+deployment. The windowed decode can produce different samples from whole-segment synthesis.
 
 ## Licensing Note for Kokoro
 
