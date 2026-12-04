@@ -146,7 +146,11 @@ async def run_bot_websocket(host: str, port: int):
     task_ref = TaskRef()
     register_client_message_handlers(
         rtvi,
-        [create_reset_context_action(task_ref, user_agg, assistant_agg, original_messages, resettable)],
+        [
+            create_reset_context_action(
+                task_ref, user_agg, assistant_agg, original_messages, resettable, start_new_turn=True
+            )
+        ],
     )
 
     task = PipelineWorker(

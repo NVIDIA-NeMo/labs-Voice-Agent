@@ -178,7 +178,7 @@ Use the browser controls to manage the active session and inspect its state:
 | --- | --- |
 | **Connect** and **Disconnect** | Open or close the WebSocket session. The server keeps running and accepts the next connection. |
 | **Mute** | Toggle the local microphone track. No audio reaches the server while muted. |
-| **Reset** | Send the `reset` real-time voice inference (RTVI) client request. The server restores the LLM context to the original system prompt. It also resets the ASR, TTS, diarization, and turn-taking services, so the system learns speaker identities again. |
+| **Reset** | Start a fresh conversation on the same connection. The agent stops its current reply and greets you again using the configured system prompt. The server also resets its speech services and learns speaker identities again. |
 | **Microphone Volume** bar | View the local input level from a browser `AnalyserNode`. Use it to confirm that the microphone is active. |
 | **Debug Info** panel | View a timestamped log with user transcripts in blue and bot responses in green. |
 

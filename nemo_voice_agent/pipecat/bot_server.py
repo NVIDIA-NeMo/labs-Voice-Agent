@@ -40,15 +40,9 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frameworks.rtvi import RTVIProcessor
 from pipecat.transports.websocket.server import SingleClientWebsocketServerTransport
 
-from nemo_voice_agent.pipecat.processors.frameworks.rtvi_actions import TaskRef
+from nemo_voice_agent.pipecat.processors.frameworks.rtvi_actions import TaskRef, reset_services
 from nemo_voice_agent.pipecat.services.nemo.audio_logger import AudioLogger
 from nemo_voice_agent.utils.websocket_url import build_websocket_url
-
-
-def _reset_services(services: Optional[List[Any]]) -> None:
-    for service in services or []:
-        if service is not None and hasattr(service, "reset"):
-            service.reset()
 
 
 async def run_bot_websocket_server(
@@ -118,7 +112,7 @@ async def run_bot_websocket_server(
                 # /connect keeps answering while port 8765 is dead. The
                 # transport already drops its socket reference on disconnect
                 # and will accept the next client into this same pipeline.
-                _reset_services(on_disconnect_reset_services)
+                await reset_services(on_disconnect_reset_services or [])
                 if on_disconnect_hook is not None:
                     await on_disconnect_hook()
             except Exception as e:
@@ -138,7 +132,7 @@ async def run_bot_websocket_server(
                 # Same reasoning as on_client_disconnected: ending the pipeline
                 # would take the WebSocket server down with it, which is the
                 # opposite of "kept server alive" above.
-                _reset_services(on_disconnect_reset_services)
+                await reset_services(on_disconnect_reset_services or [])
             except Exception as e:
                 logger.error(f"Error resetting services on session timeout: {e}")
 

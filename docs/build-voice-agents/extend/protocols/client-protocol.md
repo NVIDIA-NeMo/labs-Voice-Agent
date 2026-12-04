@@ -91,8 +91,8 @@ keys. Two exchanges matter to every client:
    a raised exception. Dispatch is installed by `register_client_message_handlers` in
    `nemo_voice_agent/pipecat/processors/frameworks/rtvi_actions.py`.
 
-The example server registers exactly one custom type, `reset`, which clears the conversation context
-back to the original system prompt. The evaluation bots register five more. Refer to
+The example server registers one custom type, `reset`. It restores the initial conversation context
+and starts the opening turn on the same WebSocket connection. The evaluation bots register five more types. Refer to
 [RTVI Control Plane](rtvi-actions.md) and [RTVI Message Reference](../../../reference/runtime/rtvi-messages.md).
 
 Server-to-client event messages (`user-transcription`, `bot-transcription`, `bot-llm-text`,

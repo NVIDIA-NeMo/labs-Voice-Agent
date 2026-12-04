@@ -54,8 +54,11 @@ lifecycle over this channel.
 Takes no arguments. Resets the user and assistant aggregators and re-seeds both with a deep copy of
 `original_messages`. The handler captures `original_messages` by reference, so the deep copy reflects the
 last value that `update_system_prompt` wrote. It calls `.reset()` on each `resettable_services` entry that
-defines one and skips `None` entries. The browser client connects this action to its **Reset** button using
-`sendClientRequest('reset', {})`.
+defines one and skips `None` entries.
+
+In the browser, **Reset** sends `sendClientRequest('reset', {})`. The example server interrupts the current
+reply before restoring the context, then queues an `LLMRunFrame` to generate the opening turn.
+The evaluation bot waits for the bridge to start the next scenario.
 
 ### update_system_prompt
 

@@ -52,11 +52,13 @@ the pipeline there would kill the bot before its first turn.
 import asyncio
 import copy
 import dataclasses
+import inspect
 import json
 from typing import Any, Callable, List, Optional
 
 import pipecat.processors.frameworks.rtvi.models as RTVI
 from loguru import logger
+from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frameworks.rtvi import RTVIProcessor
 from pipecat.services.ai_service import AIService
@@ -204,10 +206,12 @@ class SharedStateRef:
     state: dict = dataclasses.field(default_factory=dict)
 
 
-def _reset_services(services: List[AIService]) -> None:
+async def reset_services(services: List[AIService]) -> None:
     for service in services:
         if service is not None and hasattr(service, "reset"):
-            service.reset()
+            result = service.reset()
+            if inspect.isawaitable(result):
+                await result
 
 
 def create_reset_context_action(
@@ -216,21 +220,37 @@ def create_reset_context_action(
     assistant_aggregator,
     original_messages: List[dict],
     resettable_services: List[AIService],
+    *,
+    start_new_turn: bool = False,
 ) -> ClientMessageHandler:
     """Build the ``context.reset`` action.
 
     ``original_messages`` is captured by reference so the action always resets to
-    whatever ``update_system_prompt`` last wrote.
+    whatever ``update_system_prompt`` last wrote. Interactive bots can start
+    a fresh opening turn. Evaluation bots let the bridge initiate the turn.
     """
+    reset_lock = asyncio.Lock()
 
     async def handler(rtvi_processor: RTVIProcessor, arguments: dict[str, Any]) -> bool:
         logger.info("Resetting conversation context...")
         try:
-            await user_aggregator.reset()
-            await assistant_aggregator.reset()
-            user_aggregator.set_messages(copy.deepcopy(original_messages))
-            assistant_aggregator.set_messages(copy.deepcopy(original_messages))
-            _reset_services(resettable_services)
+            async with reset_lock:
+                task = task_ref.task
+                if start_new_turn:
+                    if task is None or not task_ref.running:
+                        return False
+                    await rtvi_processor.interrupt_bot()
+                    # The interruption can commit the old assistant turn to history.
+                    # Wait for that commit before restoring the initial messages.
+                    if not await task.flush_pipeline():
+                        return False
+                await user_aggregator.reset()
+                await assistant_aggregator.reset()
+                user_aggregator.set_messages(copy.deepcopy(original_messages))
+                assistant_aggregator.set_messages(copy.deepcopy(original_messages))
+                await reset_services(resettable_services)
+                if start_new_turn:
+                    await task.queue_frame(LLMRunFrame())
             logger.info("Conversation context reset successfully")
             return True
         except Exception as e:
@@ -382,7 +402,7 @@ def create_update_system_prompt_action(
             logger.debug(f"user context tools: {user_aggregator._context.tools}")
             logger.debug(f"assistant context tools: {assistant_aggregator._context.tools}")
 
-            _reset_services(resettable_services)
+            await reset_services(resettable_services)
 
             logger.info("System prompt updated and context reset successfully")
             return True

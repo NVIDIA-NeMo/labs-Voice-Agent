@@ -30,9 +30,15 @@ verify the polling + commit + timeout behavior with a fake aggregator.
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+from pipecat.frames.frames import LLMRunFrame
+from pipecat.processors.aggregators.llm_context import LLMContext
 
 from nemo_voice_agent.pipecat.processors.frameworks.rtvi_actions import (
+    TaskRef,
     create_get_context_history_action,
+    create_reset_context_action,
 )
 
 
@@ -276,3 +282,28 @@ def test_rtvi_handlers_never_end_the_pipeline():
     assert queued == [], f"an RTVI handler queued pipeline frames: {queued}"
     # The helper that used to do it should be gone, not merely unused.
     assert not hasattr(rtvi_actions, "_maybe_end_task")
+
+
+def test_interactive_reset_runs_opening_turn_after_old_reply_is_committed():
+    opening = [{"role": "system", "content": "Welcome the caller."}]
+    context = LLMContext(messages=list(opening))
+    service = Mock()
+    rtvi = SimpleNamespace(interrupt_bot=AsyncMock())
+
+    async def flush():
+        rtvi.interrupt_bot.assert_awaited_once()
+        context.add_message({"role": "assistant", "content": "Interrupted reply"})
+        return True
+
+    async def run_turn(frame):
+        assert isinstance(frame, LLMRunFrame)
+        assert context.get_messages() == opening
+        service.reset.assert_called_once()
+
+    task = SimpleNamespace(flush_pipeline=flush, queue_frame=AsyncMock(side_effect=run_turn))
+    aggregator = SimpleNamespace(reset=AsyncMock(), set_messages=context.set_messages)
+    _, reset = create_reset_context_action(
+        TaskRef(task, running=True), aggregator, aggregator, opening, [service], start_new_turn=True
+    )
+    assert asyncio.run(reset(rtvi, {}))
+    task.queue_frame.assert_awaited_once()

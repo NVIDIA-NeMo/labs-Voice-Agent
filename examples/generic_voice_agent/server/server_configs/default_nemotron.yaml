@@ -8,6 +8,8 @@ server:
   log_level: "DEBUG"
   use_model_registry: true
   talk_first: true  
+  create_new_log: true
+  overwrite_existing_log: true
 
 transport:
   audio_out_10ms_chunks: 8  # use 4 as websocket default, but increasing to a larger number might have less glitches in TTS output
@@ -16,7 +18,7 @@ transport:
 
 vad:
   type: silero
-  confidence: 0.6  # VAD threshold for detecting speech versus non-speech
+  confidence: 0.5  # VAD threshold for detecting speech versus non-speech
   start_secs: 0.1  # min amount of speech to trigger UserStartSpeaking
   stop_secs: 0.8  # min amount of silence to trigger VADUserStoppedSpeakingFrame, set to 0.2 if turn_taking.type is speech_timeout
   min_volume: 0.2  # Microphone volumn threshold for VAD
