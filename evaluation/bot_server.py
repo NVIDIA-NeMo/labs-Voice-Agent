@@ -144,6 +144,7 @@ async def run_bot_websocket(
         user_audio_buffer = None
 
     rtvi = RTVIProcessor()
+    rtvi_observer = RTVIObserver(rtvi)
 
     pipeline_list = [ws_transport.input()]
     if vad_processor is not None:
@@ -161,7 +162,7 @@ async def run_bot_websocket(
     pipeline_list.extend([tts, ws_transport.output(), assistant_agg])
     pipeline = Pipeline(pipeline_list)
 
-    resettable = [stt, tts, turn_taking, diar, user_audio_buffer]
+    resettable = [stt, tts, turn_taking, diar, user_audio_buffer, rtvi_observer]
     task_ref = TaskRef()
     shared_state_ref = SharedStateRef()
     register_client_message_handlers(
@@ -199,7 +200,7 @@ async def run_bot_websocket(
             idle_timeout=None,
         ),
         observers=[
-            RTVIObserver(rtvi),
+            rtvi_observer,
             RTVIAudioLoggerObserver(audio_logger=audio_logger),
             UserBotLatencyObserver(),
         ],
