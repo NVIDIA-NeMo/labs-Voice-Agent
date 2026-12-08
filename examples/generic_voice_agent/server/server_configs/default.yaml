@@ -45,7 +45,7 @@ turn_taking:
   bot_stop_delay: 0.5  # a delay in seconds allowed between server and client audio output, so that the BotStopSpeaking signal is handled not too far away from the actual time that the user hears all audio output
   multi_speaker_turns: true
   end_of_turn: smart_turn_v3
-  user_speech_timeout: 0.6
+  user_speech_timeout: 1.5
 
 llm:
   type: auto  # choices in ['auto', 'hf', 'vllm'], if `auto`, it will try to use vllm and fall back to hf if vllm not available
