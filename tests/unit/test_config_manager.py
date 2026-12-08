@@ -79,14 +79,10 @@ class TestDefaultConfigs:
 
     @pytest.mark.unit
     def test_configure_stt_nemo_model(self, voice_agent_server_base_path):
-        """Test STT configuration for NeMo model."""
-        # Create necessary files
+        """The shipped default resolves the Nemotron streaming model with NeMo STT parameters."""
         config_manager = ConfigManager(voice_agent_server_base_path)
 
-        # STT_MODEL can be either a fastconformer model or an EOU model (e.g., parakeet_realtime_eou)
-        assert (
-            "stt_en_fastconformer" in config_manager.STT_MODEL or "parakeet_realtime_eou" in config_manager.STT_MODEL
-        )
+        assert config_manager.STT_MODEL == "nvidia/nemotron-speech-streaming-en-0.6b"
         assert isinstance(config_manager.stt_params, NeMoSTTInputParams)
 
     @pytest.mark.unit
