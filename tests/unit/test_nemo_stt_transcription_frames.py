@@ -34,12 +34,41 @@ import inspect
 import io
 import wave
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from pipecat.frames.frames import ErrorFrame, InterimTranscriptionFrame, TranscriptionFrame, UninterruptibleFrame
+from pipecat.frames.frames import (
+    ErrorFrame,
+    InterimTranscriptionFrame,
+    TranscriptionFrame,
+    UninterruptibleFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection
 
-from nemo_voice_agent.pipecat.frames.frames import STTSegmentDoneFrame
+from nemo_voice_agent.pipecat.frames.frames import ResetStreamingDecoderFrame, STTSegmentDoneFrame
 from nemo_voice_agent.pipecat.services.nemo import stt as nemo_stt
+
+
+def test_deferred_decoder_reset_tracks_the_current_vad_segment(monkeypatch):
+    service = object.__new__(nemo_stt.NemoSTTService)
+    service._model = Mock(spec=nemo_stt.NemoStreamingASRService)
+    service._defer_vad_reset = True
+    service.user_is_speaking = True
+    monkeypatch.setattr(nemo_stt.STTService, "process_frame", AsyncMock())
+
+    async def run():
+        segments = [VADUserStartedSpeakingFrame(), VADUserStartedSpeakingFrame()]
+        for start in segments:
+            await service.process_frame(start, FrameDirection.DOWNSTREAM)
+            await service.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await service.process_frame(ResetStreamingDecoderFrame(segments[0].id), FrameDirection.UPSTREAM)
+        service._model.reset_state.assert_not_called()
+        await service.process_frame(ResetStreamingDecoderFrame(segments[1].id), FrameDirection.UPSTREAM)
+        service._model.reset_state.assert_called_once_with()
+
+    asyncio.run(run())
 
 
 def test_transcription_frame_accepts_finalized():

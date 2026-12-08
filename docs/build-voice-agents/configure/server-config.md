@@ -163,7 +163,8 @@ LLM, it also waits until every VAD segment of the turn is transcribed. Refer to
 | `max_buffer_size` | For `nemo`. Word count above which speech interrupts the bot immediately, regardless of backchannel matching. |
 | `multi_speaker_turns` | For `nemo`. Set to `true` to label successive speakers in one final transcript. Defaults to `false`. Refer to [Multiple Speakers in One Turn](../../about/core-concepts/speech-pipeline/diarization.md#multiple-speakers-in-one-turn). |
 | `bot_stop_delay` | For `nemo`. Seconds of slack between server-side and client-side audio end. `0` or `null` treats the bot as stopped as soon as `BotStoppedSpeakingFrame` arrives. |
-| `user_speech_timeout` | For `speech_timeout`. Seconds the stop strategy waits after the VAD reports silence, on top of `vad.stop_secs`. Defaults to 0.6. |
+| `end_of_turn` | For `nemo`. The default `vad` ends the turn on VAD stop. Select `smart_turn_v3` to run the local Smart Turn v3 model at a pause. ASR can also end the turn with `<EOU>`. |
+| `user_speech_timeout` | Seconds after VAD stop for `speech_timeout`, or the fallback wait for `smart_turn_v3`. Defaults to 0.6. |
 | `user_turn_stop_timeout` | For both types. Seconds without speech or transcripts before Pipecat's watchdog ends an open user turn early. Defaults to `null`, which keeps the watchdog off, and `0` also turns it off. Refer to [User-Turn Watchdog](../../about/core-concepts/speech-pipeline/turn-taking.md#user-turn-watchdog). |
 
 This block used a boolean `enabled` key before. A config that still sets it gets a startup warning naming the

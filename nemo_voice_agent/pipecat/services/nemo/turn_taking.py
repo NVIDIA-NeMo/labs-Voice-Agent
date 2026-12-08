@@ -13,24 +13,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
+import json
 import re
 import time
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any, List, Optional, Union
 
 import yaml
 from loguru import logger
 from omegaconf import ListConfig
+from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer, EndOfTurnState
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    CancelFrame,
+    DataFrame,
+    EndFrame,
     Frame,
+    InputAudioRawFrame,
     InterimTranscriptionFrame,
     InterruptionFrame,
     TranscriptionFrame,
+    UninterruptibleFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
     VADUserStartedSpeakingFrame,
@@ -40,8 +50,19 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.transcriptions.language import Language
 from pipecat.utils.time import time_now_iso8601
 
-from nemo_voice_agent.pipecat.frames.frames import DiarResultFrame
+from nemo_voice_agent.pipecat.frames.frames import DiarResultFrame, ResetStreamingDecoderFrame
 from nemo_voice_agent.pipecat.services.nemo.audio_logger import AudioLogger
+
+
+@dataclass
+class _EndpointFrame(DataFrame, UninterruptibleFrame):
+    """Serialize a pause decision behind queued transcripts, including during barge-in."""
+
+    segment_id: int
+    source: str
+    decided_at: float
+    last_text_at: float | None
+    inference_ms: float | None
 
 
 class NeMoTurnTakingService(FrameProcessor):
@@ -60,9 +81,16 @@ class NeMoTurnTakingService(FrameProcessor):
         audio_logger: Optional[AudioLogger] = None,
         can_create_user_frames: bool = True,
         multi_speaker_turns: bool = False,
+        turn_analyzer: BaseTurnAnalyzer | None = None,
+        user_speech_timeout: float = 0.6,
         **kwargs,
     ):
         super().__init__(**kwargs)
+        self._turn_analyzer = turn_analyzer
+        self._user_speech_timeout = user_speech_timeout
+        self._endpoint_task: asyncio.Task | None = None
+        self._last_text_at: float | None = None
+        self._vad_stop_at: float | None = None
         self.eou_string = eou_string
         self.eob_string = eob_string
         self.language = language
@@ -144,6 +172,10 @@ class NeMoTurnTakingService(FrameProcessor):
         """
         Reset the turn-taking service.
         """
+        self._cancel_endpoint()
+        self._last_text_at = self._vad_stop_at = None
+        if self._turn_analyzer:
+            self._turn_analyzer.clear()
         self._segment_id = None
         self._clear_speaker_state()
         self._bot_stop_time = None
@@ -196,7 +228,24 @@ class NeMoTurnTakingService(FrameProcessor):
                 self._bot_stop_time = None
                 self._bot_speaking = False
 
-        if isinstance(frame, (TranscriptionFrame, InterimTranscriptionFrame)):
+        if isinstance(frame, _EndpointFrame):
+            if (
+                self._endpoint_task is not None
+                and frame.segment_id == self._segment_id
+                and not self._vad_user_speaking
+            ):
+                self._cancel_endpoint()
+                self._turn_analyzer.clear()
+                await self.push_frame(ResetStreamingDecoderFrame(frame.segment_id), FrameDirection.UPSTREAM)
+                await self._finish_paused_turn(direction, frame)
+        elif isinstance(frame, InputAudioRawFrame) and self._turn_analyzer:
+            self._turn_analyzer.set_sample_rate(frame.sample_rate)
+            self._turn_analyzer.append_audio(frame.audio, self._vad_user_speaking)
+            await self.push_frame(frame, direction)
+        elif self._turn_analyzer and isinstance(frame, (EndFrame, CancelFrame)):
+            self.reset()
+            await self.push_frame(frame, direction)
+        elif isinstance(frame, (TranscriptionFrame, InterimTranscriptionFrame)):
             await self._handle_transcription(frame, direction)
         elif isinstance(frame, VADUserStartedSpeakingFrame):
             await self._handle_vad_user_started_speaking(frame, direction)
@@ -242,7 +291,9 @@ class NeMoTurnTakingService(FrameProcessor):
         direction: FrameDirection,
     ):
         text_segment = frame.text
-        if self._vad_user_speaking:
+        if self._turn_analyzer and text_segment.replace(self.eou_string, "").replace(self.eob_string, "").strip():
+            self._last_text_at = monotonic()
+        if self._vad_user_speaking or self._endpoint_task is not None:
             if self.multi_speaker_turns and text_segment:
                 self._text_samples.append(
                     (len(self._user_speaking_buffer), frame.metadata.get("nemo_emission_sample"))
@@ -268,6 +319,8 @@ class NeMoTurnTakingService(FrameProcessor):
                             self._audio_logger.staged_metadata["is_backchannel"] = True
 
                 else:
+                    if self._turn_analyzer:
+                        self._log_endpoint("asr_eou", monotonic(), self._last_text_at, None)
                     await self._handle_completed_text(completed_text, direction)
                     await self._handle_user_interruption(UserStoppedSpeakingFrame())
                 self._clear_utterance()
@@ -420,6 +473,10 @@ class NeMoTurnTakingService(FrameProcessor):
 
     def _clear_utterance(self):
         """Drop the buffered text together with the speaker evidence collected for it."""
+        self._cancel_endpoint()
+        self._last_text_at = self._vad_stop_at = None
+        if self._turn_analyzer:
+            self._turn_analyzer.clear()
         self._user_speaking_buffer = ""
         self._speaker_votes = []
         self._text_samples.clear()
@@ -460,7 +517,14 @@ class NeMoTurnTakingService(FrameProcessor):
         # A new VAD segment starts with no speaker evidence. Text already buffered (STT can transcribe the start of
         # an utterance before VAD fires) stays, and is tagged from this segment's evidence.
         self._segment_id = frame.id
-        self._clear_speaker_state()
+        self._vad_stop_at = None
+        if self._endpoint_task is None:
+            self._clear_speaker_state()
+        else:
+            self._cancel_endpoint()
+            self._segment_speaker_id = None
+        if self._turn_analyzer:
+            self._turn_analyzer.update_vad_start_secs(frame.start_secs)
         logger.debug("NeMoTurnTakingService: VADUserStartedSpeakingFrame")
         await self.push_frame(frame, direction)
         if not self.backchannel_phrases and not self._have_sent_user_started_speaking:
@@ -479,11 +543,72 @@ class NeMoTurnTakingService(FrameProcessor):
         if self.use_vad:
             self._vad_user_speaking = False
         logger.debug("NeMoTurnTakingService: VADUserStoppedSpeakingFrame")
+        if self._turn_analyzer and self._endpoint_task is None:
+            self._vad_stop_at = monotonic()
         await self.push_frame(frame, direction)
 
+        if self._turn_analyzer:
+            if self._segment_id is not None and self._endpoint_task is None:
+                self._endpoint_task = asyncio.create_task(self._check_endpoint(self._segment_id, direction))
+            return
+        await self._finish_paused_turn(direction)
+
+    def _cancel_endpoint(self):
+        if self._endpoint_task is not None:
+            self._endpoint_task.cancel()
+            self._endpoint_task = None
+
+    async def _check_endpoint(self, segment_id: int, direction: FrameDirection):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._user_speech_timeout
+        source = "silence_timeout"
+        inference_ms = None
+        try:
+            async with asyncio.timeout_at(deadline):
+                state, metrics = await self._turn_analyzer.analyze_end_of_turn()
+                if metrics is not None:
+                    inference_ms = metrics.e2e_processing_time_ms
+                if state == EndOfTurnState.COMPLETE:
+                    source = "smart_turn_v3"
+                else:
+                    await asyncio.sleep(max(0, deadline - loop.time()))
+        except TimeoutError:
+            pass
+        except Exception:
+            logger.exception("Smart Turn inference failed; using the silence timeout")
+            await asyncio.sleep(max(0, deadline - loop.time()))
+        await self.queue_frame(
+            _EndpointFrame(segment_id, source, monotonic(), self._last_text_at, inference_ms), direction
+        )
+
+    def _log_endpoint(self, source: str, decided_at: float, last_text_at: float | None, inference_ms: float | None):
+        def elapsed_ms(start: float | None):
+            return round((decided_at - start) * 1000, 3) if start is not None else None
+
+        logger.info(
+            "NeMo endpoint {}",
+            json.dumps(
+                {
+                    "source": source,
+                    "inference_ms": inference_ms,
+                    "vad_stop_to_decision_ms": elapsed_ms(self._vad_stop_at),
+                    "last_asr_text_to_decision_ms": elapsed_ms(last_text_at),
+                }
+            ),
+        )
+
+    async def _finish_paused_turn(self, direction: FrameDirection, endpoint: _EndpointFrame | None = None):
         try:
             is_backchannel = self.is_backchannel(self._user_speaking_buffer)
+            if endpoint and (
+                (self._user_speaking_buffer and not (self._bot_speaking and is_backchannel))
+                or (not self._user_speaking_buffer and self._have_sent_user_started_speaking)
+            ):
+                self._log_endpoint(endpoint.source, endpoint.decided_at, endpoint.last_text_at, endpoint.inference_ms)
             if not self._user_speaking_buffer:
+                if self._turn_analyzer and self._have_sent_user_started_speaking:
+                    await self._handle_user_interruption(UserStoppedSpeakingFrame())
+                    self._have_sent_user_started_speaking = False
                 return
             if not self._bot_speaking or not is_backchannel:
                 logger.debug(f"Bot talking: {self._bot_speaking}, backchannel: {is_backchannel}")

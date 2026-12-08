@@ -45,7 +45,7 @@ from pipecat.transcriptions.language import Language
 from pipecat.utils.time import time_now_iso8601
 from pydantic import BaseModel
 
-from nemo_voice_agent.pipecat.frames.frames import STTSegmentDoneFrame
+from nemo_voice_agent.pipecat.frames.frames import ResetStreamingDecoderFrame, STTSegmentDoneFrame
 from nemo_voice_agent.pipecat.services.nemo.audio_logger import AudioLogger
 from nemo_voice_agent.pipecat.services.nemo.streaming_asr import NemoStreamingASRService
 
@@ -94,6 +94,7 @@ class NemoSTTService(STTService):
         ignore_eou_eob: Optional[bool] = False,
         ttfs_p99_latency: Optional[float] = None,
         capture_speaker_timing: bool = False,
+        defer_vad_reset: bool = False,
         **kwargs,
     ):
         """Initialize the NeMo STT service.
@@ -123,6 +124,8 @@ class NemoSTTService(STTService):
         self._params = params
         self._model_name = model
         self._ignore_eou_eob = ignore_eou_eob
+        self._defer_vad_reset = defer_vad_reset
+        self._vad_segment_id = None
         self._input_sample_rate = None
         if has_turn_taking is None:
             has_turn_taking = True if model in ASR_EOU_MODELS else False
@@ -443,14 +446,19 @@ class NemoSTTService(STTService):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         """Process incoming frames and handle VAD events."""
         if isinstance(frame, VADUserStoppedSpeakingFrame) and isinstance(self._model, NemoStreamingASRService):
-            if self.user_is_speaking:
+            if self.user_is_speaking and not self._defer_vad_reset:
                 logger.debug(
                     "[EOU missing] STT failed to detect end of utterance before VAD detected user stopped speaking"
                 )
-            logger.debug("Resetting state of the model due to VADUserStoppedSpeakingFrame")
-            self._model.reset_state()
+            if not self._defer_vad_reset:
+                self._model.reset_state()
             self._is_vad_active = False
+        elif isinstance(frame, ResetStreamingDecoderFrame):
+            if self._defer_vad_reset and self._vad_segment_id == frame.segment_id:
+                self._model.reset_state()
+            return
         elif isinstance(frame, VADUserStartedSpeakingFrame):
+            self._vad_segment_id = frame.id
             self._is_vad_active = True
 
         await super().process_frame(frame, direction)
@@ -694,7 +702,11 @@ spoken and do not translate. Omit accidental repetitions."""
 
 
 def get_stt_service_from_config(
-    config: DictConfig, audio_logger: Optional[AudioLogger] = None, *, capture_speaker_timing: bool = False
+    config: DictConfig,
+    audio_logger: Optional[AudioLogger] = None,
+    *,
+    capture_speaker_timing: bool = False,
+    defer_vad_reset: bool = False,
 ) -> STTService:
     """Get the STT service from the config."""
     backend = config.type
@@ -718,6 +730,7 @@ def get_stt_service_from_config(
             device=config.device,
             params=stt_params,
             capture_speaker_timing=capture_speaker_timing,
+            defer_vad_reset=defer_vad_reset,
             sample_rate=config.get("sample_rate", 16000),
             audio_passthrough=True,
             backend="legacy",

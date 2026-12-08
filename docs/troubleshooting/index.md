@@ -98,8 +98,8 @@ information, refer to [Turn taking](../about/core-concepts/speech-pipeline/turn-
 additive: voice activity detection (VAD) reports the end of speech after `vad.stop_secs` of silence, and only
 then does Pipecat's `SpeechTimeoutUserTurnStopStrategy` wait a further `turn_taking.user_speech_timeout`,
 which defaults to 0.6 seconds. A `vad.stop_secs` of 0.8 seconds therefore ends the turn 1.4 seconds after the
-user stops speaking. Under `type: nemo`, only `vad.stop_secs` applies, because `NeMoTurnTakingService` emits
-the user-turn frames itself.
+user stops speaking. Under `type: nemo`, the default `end_of_turn: vad` closes the turn on VAD stop or ASR
+`<EOU>`. With `end_of_turn: smart_turn_v3`, a VAD stop starts a model check and the fallback silence timeout.
 
 **Resolution:** Tune both keys under `type: speech_timeout`. Lower `turn_taking.user_speech_timeout` to cut
 the trailing wait, and raise it when the bot cuts in during mid-sentence pauses. Tune `vad.stop_secs`,

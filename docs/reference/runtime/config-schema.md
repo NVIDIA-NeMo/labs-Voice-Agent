@@ -96,8 +96,9 @@ The code reads all four voice activity detection (VAD) keys without a fallback a
 
 `stop_secs` is not the whole end-of-turn latency, and what it leaves out depends on `turn_taking.type`:
 
-- With `turn_taking.type: nemo`, `NeMoTurnTakingService` acts on the VAD stop frame, so the user turn ends
-  `vad.stop_secs` after the last speech.
+- With `turn_taking.type: nemo`, ASR can end a turn with `<EOU>`. Otherwise the default `end_of_turn: vad`
+  closes the turn at VAD stop. With `end_of_turn: smart_turn_v3`, VAD stop triggers a local model prediction.
+  A complete prediction closes the turn early. Continued silence closes it after a further `user_speech_timeout`.
 - With `turn_taking.type: speech_timeout`, Pipecat's `SpeechTimeoutUserTurnStopStrategy` starts two timers
   when that frame arrives and ends the turn only once both have elapsed and at least one transcript has
   arrived. The wait after the VAD frame is therefore
@@ -188,7 +189,8 @@ The `turn_taking` block selects the turn-detection strategy, then tunes the one 
 | `max_buffer_size` | int | required for `nemo` (shipped: `2`) | completed-word count at which an utterance interrupts the bot before `<EOU>`, regardless of backchannel matching; a speaker tag is not counted |
 | `multi_speaker_turns` | bool | `false` | `NeMoTurnTakingService` uses timed ASR and diarization evidence to label successive speakers in a final transcript. Refer to [Multiple Speakers in One Turn](../../about/core-concepts/speech-pipeline/diarization.md#multiple-speakers-in-one-turn). |
 | `bot_stop_delay` | float or null | required for `nemo` (shipped: `0.5`) | seconds of server and client audio slack before bot-stop is honored; `null` behaves like `0` (no slack) |
-| `user_speech_timeout` | float | `0.6` | `build_context_and_aggregators` — silence `SpeechTimeoutUserTurnStopStrategy` waits on top of `vad.stop_secs`; applies to `speech_timeout` only |
+| `end_of_turn` | `vad` \| `smart_turn_v3` | `vad` | NeMo endpoint detector for a VAD pause |
+| `user_speech_timeout` | float | `0.6` | Extra silence after VAD stop for `type: speech_timeout` or the fallback deadline for NeMo Smart Turn v3 |
 | `user_turn_stop_timeout` | float or null | `null` (watchdog off) | `build_context_and_aggregators` — `LLMUserAggregatorParams.user_turn_stop_timeout`; `null` or `0` disables Pipecat's watchdog; applies to both types |
 
 `type` also decides which component owns turn detection, because exactly one of them may emit the user-turn

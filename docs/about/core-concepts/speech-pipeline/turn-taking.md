@@ -100,7 +100,8 @@ The following settings control turn finalization, backchannel filtering, and res
 | `turn_taking.max_buffer_size` | `2` | Number of completed words that can accumulate mid-utterance before the bot is interrupted and an interim transcript is pushed downstream. Lower interrupts sooner. A speaker tag does not count as a word. |
 | `turn_taking.multi_speaker_turns` | `false` | For `nemo`. Add a speaker tag where the speaker changes inside a final transcript. Refer to [Multiple Speakers in One Turn](diarization.md#multiple-speakers-in-one-turn). |
 | `turn_taking.bot_stop_delay` | `0.5` | Seconds to keep treating the bot as "still speaking" after `BotStoppedSpeakingFrame`, covering audio still buffered on the client. `0` or `null` flips the flag immediately. |
-| `turn_taking.user_speech_timeout` | `0.6` | Seconds that `SpeechTimeoutUserTurnStopStrategy` waits after the VAD reports the end of speech, on top of `vad.stop_secs`. `ConfigManager` reads it for either type, but only `type: speech_timeout` applies it. |
+| `turn_taking.end_of_turn` | `vad` | For `type: nemo`. Choose `vad` to accept a VAD stop or `smart_turn_v3` to analyze the audio at a pause. Both accept ASR `<EOU>` tokens. |
+| `turn_taking.user_speech_timeout` | `0.6` | Seconds after a VAD stop. The speech-timeout strategy waits this long before closing a turn. Smart Turn uses it as a fallback when the pause continues. |
 | `turn_taking.user_turn_stop_timeout` | `null` (off) | Seconds without speech or transcript activity before Pipecat's watchdog ends an open user turn early. `null` or `0` disables the watchdog. Applies to both types. Refer to User-Turn Watchdog. |
 
 The `backchannel_phrases_path`, `max_buffer_size`, and `bot_stop_delay` keys belong to the NeMo service. Under
@@ -115,9 +116,25 @@ bot to be speaking. A value that is too small lets a trailing "okay" from the us
 
 The two modes finish a turn at different moments, and the difference is easy to miss.
 
-Under `type: nemo`, `NeMoTurnTakingService` pushes `UserStoppedSpeakingFrame` as soon as it accepts the end of
+Under `type: nemo` with the default `end_of_turn: vad`, `NeMoTurnTakingService` pushes `UserStoppedSpeakingFrame` as soon as it accepts the end of
 the turn, either from an `<EOU>` token or from the VAD stop frame. End-of-turn latency is therefore
 `vad.stop_secs` on the VAD path, and `turn_taking.user_speech_timeout` has no effect.
+
+To check whether the user has finished speaking after a short pause, set these keys in your NeMo server configuration.
+
+```yaml
+vad:
+  stop_secs: 0.2
+turn_taking:
+  type: nemo
+  end_of_turn: smart_turn_v3
+  user_speech_timeout: 0.6
+```
+
+After 0.2 seconds of silence, NeMo asks the local Smart Turn v3 model whether the utterance sounds complete.
+A complete prediction can close the turn immediately. If the user resumes speaking while the decision is pending,
+NeMo keeps the turn open. If the pause continues, the fallback closes the turn after about 0.8 seconds of total
+silence. The ASR model can still end the turn earlier by emitting `<EOU>`.
 
 Under `type: speech_timeout`, the two waits are additive. The VAD emits its stop frame after `vad.stop_secs`
 of silence, and only then does `SpeechTimeoutUserTurnStopStrategy` start its own timer:
@@ -159,6 +176,22 @@ To stop the safety net from dominating, measure the latency of your deployment a
 `stt.ttfs_p99_latency`. `get_stt_service_from_config` reads that key only for `stt.type: nemo`, so on the
 `nvidia` and `nemo_speechlm` backends the 1.0-second substitute is the only value available. For the key
 itself, refer to [ASR](asr.md).
+
+### Measuring Smart Turn Latency
+
+With `end_of_turn: smart_turn_v3`, search the server log for `NeMo endpoint `. Each matching message contains a JSON record for an accepted turn end. The `source` field identifies the event that ended the turn.
+
+| Source | Event |
+| --- | --- |
+| `smart_turn_v3` | Smart Turn returned a complete prediction. |
+| `asr_eou` | The recognizer emitted an `<EOU>` marker. |
+| `silence_timeout` | The post-VAD silence timeout expired. |
+
+Use `last_asr_text_to_decision_ms` to measure the time between receipt of the last nonempty ASR text and the decision. Standalone `<EOU>` and `<EOB>` markers do not count as text. ASR can deliver several words together, so this interval depends on when the transcript chunk arrives.
+
+Use `vad_stop_to_decision_ms` to measure the delay after VAD reports a pause. To estimate the delay from the end of audible speech, add `vad.stop_secs` in milliseconds. The `inference_ms` field gives the processing time reported by the analyzer when available.
+
+Group records by `source` and report each group's share of all endpoints. Within each group, calculate the median (p50) and 95th percentile (p95) for each duration, excluding `null` values. For example, a short p50 for `smart_turn_v3` can coexist with a long wait on most turns if `silence_timeout` accounts for most endpoints.
 
 ## Multi-Segment Turns
 

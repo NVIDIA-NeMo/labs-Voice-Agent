@@ -298,6 +298,13 @@ class ConfigManager:
         )
 
         self.TURN_TAKING_USER_SPEECH_TIMEOUT = turn_taking.get("user_speech_timeout", 0.6)
+        endpoint = turn_taking.get("end_of_turn", "vad")
+        if endpoint not in ("vad", "smart_turn_v3") or (
+            endpoint == "smart_turn_v3" and self.TURN_TAKING_TYPE != "nemo"
+        ):
+            raise ValueError(f"Invalid turn_taking.end_of_turn {endpoint!r} for {self.TURN_TAKING_TYPE}")
+        if endpoint == "smart_turn_v3" and not 0 <= self.TURN_TAKING_USER_SPEECH_TIMEOUT < float("inf"):
+            raise ValueError("user_speech_timeout must be finite and nonnegative")
 
         # Pipecat's watchdog force-ends a user turn after this many seconds without speech or transcripts.
         # Off by default (null or 0): an STT reply slower than the timeout landed in the next user turn. 0 is

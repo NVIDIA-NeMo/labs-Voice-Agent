@@ -20,12 +20,14 @@ vad:
   min_volume: 0.2  # Microphone volumn threshold for VAD
 
 turn_taking:
-  type: speech_timeout  # choices in ['nemo', 'speech_timeout'], `speech_timeout` lets VAD handle the user start and stop speaking
+  type: nemo  # choices in ['nemo', 'speech_timeout'], `speech_timeout` lets VAD handle the user start and stop speaking
   user_speech_timeout: 0.6  # extra silence waited after vad.stop_secs before the user turn ends, so the two add up into the end-of-turn latency
   # the keys below are only used when type is `nemo`
   backchannel_phrases_path: "./backchannel_phrases.yaml"  # set it to the actual path of the file, or specify a list of backchannel phrases here
   max_buffer_size: 2  # num of words more than this amount will interrupt the LLM immediately if not backchannel phrases
   bot_stop_delay: 0.5  # a delay in seconds allowed between server and client audio output, so that the BotStopSpeaking signal is handled not too far away from the actual time that the user hears all audio output
+  multi_speaker_turns: true
+  end_of_turn: smart_turn_v3
 
 stt:
   type: nvidia

@@ -131,6 +131,7 @@ def build_stt(config_manager: ConfigManager, audio_logger: Optional[AudioLogger]
         config_manager.server_config.stt,
         audio_logger,
         capture_speaker_timing=config_manager.server_config.turn_taking.get("multi_speaker_turns", False),
+        defer_vad_reset=config_manager.server_config.turn_taking.get("end_of_turn") == "smart_turn_v3",
     )
 
 
@@ -163,7 +164,16 @@ def build_turn_taking(
         use_diar = config_manager.USE_DIAR
     if config_manager.TURN_TAKING_TYPE != "nemo":
         return None
+    analyzer = None
+    if config_manager.server_config.turn_taking.get("end_of_turn") == "smart_turn_v3":
+        from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
+
+        if not use_vad:
+            raise ValueError("smart_turn_v3 requires VAD")
+        analyzer = LocalSmartTurnAnalyzerV3()
     return NeMoTurnTakingService(
+        turn_analyzer=analyzer,
+        user_speech_timeout=config_manager.TURN_TAKING_USER_SPEECH_TIMEOUT,
         multi_speaker_turns=config_manager.server_config.turn_taking.get("multi_speaker_turns", False),
         use_vad=use_vad,
         use_diar=use_diar,
