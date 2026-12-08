@@ -64,6 +64,10 @@ class RTVIObserver(_RTVIObserver):
         if isinstance(frame, self.TRANSPORT_OUTPUT_FRAMES) and isinstance(src, BaseOutputTransport):
             self.transport_output_seen.add(frame.id)
 
-    def reset(self):
-        """Reset the observer."""
+    def reset(self) -> None:
+        """Discard transcript state from the previous conversation."""
+        # Unspoken aggregated text would otherwise flush at the next turn.
+        self._queued_aggregated_text_frames.clear()
+        self._bot_is_speaking = False
+        self._frames_seen.clear()
         self.transport_output_seen.clear()

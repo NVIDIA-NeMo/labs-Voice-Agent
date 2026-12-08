@@ -61,7 +61,6 @@ from loguru import logger
 from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frameworks.rtvi import RTVIProcessor
-from pipecat.services.ai_service import AIService
 
 
 # What every ``create_*`` factory below returns: the wire message type paired
@@ -206,7 +205,7 @@ class SharedStateRef:
     state: dict = dataclasses.field(default_factory=dict)
 
 
-async def reset_services(services: List[AIService]) -> None:
+async def reset_services(services: List[Any]) -> None:
     for service in services:
         if service is not None and hasattr(service, "reset"):
             result = service.reset()
@@ -219,7 +218,7 @@ def create_reset_context_action(
     user_aggregator,
     assistant_aggregator,
     original_messages: List[dict],
-    resettable_services: List[AIService],
+    resettable_services: List[Any],
     *,
     start_new_turn: bool = False,
 ) -> ClientMessageHandler:
