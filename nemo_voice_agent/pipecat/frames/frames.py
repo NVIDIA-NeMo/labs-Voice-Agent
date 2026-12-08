@@ -18,7 +18,14 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from pipecat.frames.frames import DataFrame, UninterruptibleFrame
+from pipecat.frames.frames import DataFrame, SystemFrame, UninterruptibleFrame
+
+
+@dataclass
+class ResetStreamingDecoderFrame(SystemFrame):
+    """Reset the decoder after a confirmed endpoint in this VAD segment."""
+
+    segment_id: int
 
 
 @dataclass

@@ -102,7 +102,7 @@ What Tier 1 covers without any Python:
 | Turn-taking strategy (`nemo` or `speech_timeout`) | `turn_taking.type` |
 | Backchannel handling (`nemo` only) | `turn_taking.backchannel_phrases_path` |
 | VAD sensitivity and endpointing | `vad.confidence`, `vad.stop_secs` |
-| End-of-turn wait added after VAD stop (`speech_timeout` only) | `turn_taking.user_speech_timeout` |
+| End-of-turn wait after VAD stop for `speech_timeout`, or fallback wait for NeMo Smart Turn v3 | `turn_taking.user_speech_timeout` |
 | Watchdog that ends a stalled user turn (off by default) | `turn_taking.user_turn_stop_timeout` |
 | Tool calling | `llm.enable_tool_calling` |
 

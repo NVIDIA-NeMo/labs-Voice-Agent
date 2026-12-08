@@ -18,16 +18,18 @@ vad:
   type: silero
   confidence: 0.6  # VAD threshold for detecting speech versus non-speech
   start_secs: 0.1  # min amount of speech to trigger UserStartSpeaking
-  stop_secs: 1.2  # min amount of silence to trigger VADUserStoppedSpeakingFrame; kept long because the offline SpeechLM only transcribes once this fires
+  stop_secs: 0.2  # min amount of silence to trigger VADUserStoppedSpeakingFrame; kept long because the offline SpeechLM only transcribes once this fires
   min_volume: 0.4  # Microphone volumn threshold for VAD
 
 turn_taking:
-  type: speech_timeout  # choices in ['nemo', 'speech_timeout'], `speech_timeout` lets VAD alone end the user turn
-  user_speech_timeout: 0.6  # extra silence waited after vad.stop_secs before the user turn ends, so the two add up into the end-of-turn latency
+  type: nemo  # choices in ['nemo', 'speech_timeout'], `speech_timeout` lets VAD alone end the user turn
+  user_speech_timeout: 1.5  # extra silence waited after vad.stop_secs before the user turn ends, so the two add up into the end-of-turn latency
   # the keys below are only used when type is `nemo`
   backchannel_phrases_path: "./backchannel_phrases.yaml"  # set it to the actual path of the file, or specify a list of backchannel phrases here
   max_buffer_size: 2  # num of words more than this amount will interrupt the LLM immediately if not backchannel phrases
   bot_stop_delay: 0.5  # a delay in seconds allowed between server and client audio output, so that the BotStopSpeaking signal is handled not too far away from the actual time that the user hears all audio output
+  multi_speaker_turns: true
+  end_of_turn: smart_turn_v3
 
 stt:
   # Offline SpeechLM transcription served by an external vLLM endpoint, so the whole

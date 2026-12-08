@@ -18,13 +18,13 @@ vad:
   type: silero
   confidence: 0.6  # VAD threshold for detecting speech versus non-speech
   start_secs: 0.1  # min amount of speech to trigger UserStartSpeaking
-  stop_secs: 1.2  # min amount of silence to trigger VADUserStoppedSpeakingFrame, set to 0.2 if turn_taking.type is speech_timeout
+  stop_secs: 0.2  # min amount of silence to trigger VADUserStoppedSpeakingFrame, set to 0.2 if turn_taking.type is speech_timeout
   min_volume: 0.2  # Microphone volumn threshold for VAD
 
 stt:
   type: nemo
-  model: "nvidia/parakeet_realtime_eou_120m-v1"
-  # model: "nvidia/nemotron-speech-streaming-en-0.6b"
+  # model: "nvidia/parakeet_realtime_eou_120m-v1"
+  model: "nvidia/nemotron-speech-streaming-en-0.6b"
   model_config: "./server_configs/stt_configs/nemo_cache_aware_streaming.yaml"
   device: "cuda"
 
@@ -38,11 +38,14 @@ diar:
   frame_len_in_secs: 0.08  # must equal the model's encoder frame (80 ms for both models above)
 
 turn_taking:
-  type: nemo  # choices in ['nemo', 'speech_timeout'], `speech_timeout` drops the NeMo turn-taking model and ends the turn from VAD alone, after an extra `user_speech_timeout` (default 0.6s) on top of vad.stop_secs
+  type: nemo  # choices in ['nemo', 'speech_timeout'], `speech_timeout` drops the NeMo turn-taking module and ends the turn from VAD alone, after an extra `user_speech_timeout` (default 0.6s) on top of vad.stop_secs
   # the keys below are only used when type is `nemo`
   backchannel_phrases_path: "./backchannel_phrases.yaml"  # set it to the actual path of the file, or specify a list of backchannel phrases here
   max_buffer_size: 2  # num of words more than this amount will interrupt the LLM immediately if not backchannel phrases
   bot_stop_delay: 0.5  # a delay in seconds allowed between server and client audio output, so that the BotStopSpeaking signal is handled not too far away from the actual time that the user hears all audio output
+  multi_speaker_turns: true
+  end_of_turn: smart_turn_v3
+  user_speech_timeout: 1.5
 
 llm:
   type: auto  # choices in ['auto', 'hf', 'vllm'], if `auto`, it will try to use vllm and fall back to hf if vllm not available
