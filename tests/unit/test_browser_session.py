@@ -6,6 +6,7 @@ import asyncio
 import functools
 import http.server
 import json
+import socket
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -213,6 +214,88 @@ def test_warm_start_opens_the_start_url_and_reset_clears_state(site):
     asyncio.run(run())
 
 
+@needs_chromium
+def test_highlight_and_fast_actions_in_the_headless_browser(site):
+    async def run():
+        browser = BrowserSession(_config(site, highlight=True, fast_actions=True))
+        try:
+            snapshot = await browser.perform("navigate", f"{site}/form")
+            await browser.perform("type", "css=input[name=q]", "typed visibly")
+            assert await browser._page.locator("[data-browser-tool-highlight]").count() == 1
+            assert "Submitted typed visibly" in (await browser.perform("click", "css=form button"))["text"]
+            # Highlighting does not break elements that the visible typing cannot fill.
+            snapshot = await browser.perform("select", "css=select", "Medium")
+            assert next(e for e in snapshot["elements"] if e["tag"] == "select")["value"] == "Medium"
+            with pytest.raises(ValueError, match="ambiguous"):
+                await browser.perform("click", "css=button")
+            with pytest.raises(ValueError, match="No visible element"):
+                await browser.perform("click", "css=#absent")
+            # A selector that only Playwright understands still works.
+            assert "Paid" in (await browser.perform("click", "css=button:has-text('Pay now')"))["text"]
+            # A fast click that navigates waits for the new page, and a new-window link opens here.
+            snapshot = await browser.perform("navigate", f"{site}/")
+            assert (await browser.perform("click", "css=a[href='/form']"))["url"] == f"{site}/form"
+            await browser.perform("navigate", f"{site}/")
+            snapshot = await browser.perform("click", "css=a[target=_blank]")
+            assert snapshot["url"] == f"{site}/second" and len(snapshot["tabs"]) == 1
+            assert (await browser.perform("find", "Second page"))["text_match_found"]
+        finally:
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def _free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@needs_chromium
+def test_visible_chrome_is_used_when_reachable_and_left_open(site):
+    from playwright.async_api import async_playwright
+
+    async def run():
+        port = _free_port()
+        config = _config(site, cdp_url=f"http://127.0.0.1:{port}", highlight=True)
+        browser = BrowserSession(config)
+        async with async_playwright() as playwright:
+            try:
+                # Nothing listens yet: the session falls back to the headless browser.
+                await browser.perform("navigate", f"{site}/")
+                assert browser.mode == "headless"
+                chrome = await playwright.chromium.launch(args=[f"--remote-debugging-port={port}"])
+                try:
+                    # The next action notices the visible browser and moves to it.
+                    snapshot = await browser.perform("navigate", f"{site}/form")
+                    assert browser.mode == "cdp" and snapshot["title"] == "Form"
+                    await browser.perform("type", "Search", "seen by the user")
+                    assert "Submitted seen by the user" in (await browser.perform("click", "Go"))["text"]
+                    snapshot = await browser.perform("new_tab", f"{site}/second")
+                    assert len(snapshot["tabs"]) == 2
+                    with pytest.raises(ValueError, match="public websites"):
+                        await browser.perform("navigate", "http://127.0.0.1:9/")
+                    await browser.close()
+                    # Closing the session only disconnects: the user's browser keeps its tabs.
+                    assert chrome.is_connected()
+                    again = BrowserSession(config)
+                    try:
+                        # A new session takes the tab that already shows an allowed origin.
+                        assert (await again.perform("snapshot"))["url"].startswith(site)
+                        assert again.mode == "cdp"
+                    finally:
+                        await again.close()
+                finally:
+                    await chrome.close()
+                # The visible browser is gone: the session starts a headless one again.
+                assert (await browser.perform("navigate", f"{site}/"))["title"] == "Home"
+                assert browser.mode == "headless"
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
 # --- Against fakes, so that these run where no browser is installed -----------------------
 
 
@@ -288,7 +371,7 @@ def test_actions_on_a_fake_page(monkeypatch):
         await session.perform("wait", "99999")
         page.wait_for_timeout.assert_awaited_with(3000)
         await session.perform("find", "needle")
-        assert page.evaluate.await_args_list[-2].args == (browser_session.FIND_JS, "needle")
+        assert page.evaluate.await_args_list[-2].args == (browser_session.FIND_JS, ["needle", False])
         page.locator.return_value.evaluate_all = AsyncMock(return_value=[{"tag": "P"}])
         assert (await session.perform("read", "p"))["matches"] == [{"tag": "P"}]
         assert session._generation == 8
@@ -312,7 +395,7 @@ def test_a_dead_page_restarts_the_browser(monkeypatch):
         monkeypatch.setattr(browser_session, "open_page", open_page)
         await session._start()
         old_manager.__aexit__.assert_awaited_once()
-        open_page.assert_called_once_with(session.config, allow_writes=True)
+        open_page.assert_called_once_with(session.config, allow_writes=True, visible=True)
         assert session._page is new_page and session.mode == "headless"
         await session.close()
         manager.__aexit__.assert_awaited_once()
@@ -401,3 +484,58 @@ def test_history_compaction_drops_excerpts_of_old_observations():
     before = messages[23]["content"]
     browser._compact_history({"elements": []})
     assert messages[23]["content"] == before
+
+
+def test_a_headless_session_moves_to_a_visible_chrome_only_when_it_is_new(monkeypatch):
+    async def run():
+        session, page = _fake_session(BrowserConfig(cdp_url="http://127.0.0.1:9222", settle_ms=0))
+        seen = AsyncMock(return_value=None)
+        monkeypatch.setattr(session, "_visible_browser", seen)
+        assert not await session._stale()
+        # The Chrome that already refused an attach is not tried again.
+        seen.return_value = session._visible_tried = "ws://chrome tabs=False"
+        assert not await session._stale()
+        seen.return_value = "ws://chrome tabs=True"
+        assert await session._stale()
+        # A session that is already in the visible browser stays there.
+        session._opened.mode = "cdp"
+        assert not await session._stale()
+        page.context.browser.is_connected.return_value = False
+        assert await session._stale()
+
+    asyncio.run(run())
+
+
+def test_visible_browser_probe_without_a_listener():
+    async def run():
+        assert await BrowserSession()._visible_browser() is None
+        assert await BrowserSession(BrowserConfig(cdp_url="http://127.0.0.1:9"))._visible_browser() is None
+
+    asyncio.run(run())
+
+
+def test_fast_click_on_a_fake_element(monkeypatch):
+    async def run():
+        session, page = _fake_session(BrowserConfig(fast_actions=True, highlight=True, settle_ms=0))
+        check = AsyncMock()
+        monkeypatch.setattr(browser_session, "check_url", check)
+        page.wait_for_url = AsyncMock()
+        element = SimpleNamespace(evaluate=AsyncMock(), dispose=AsyncMock())
+        monkeypatch.setattr(session, "_element", AsyncMock(return_value=element))
+
+        async def click_result(result):
+            # The blocked-selector check is skipped without ``blocked_selectors``, so the
+            # element sees the highlight first, which may fail, and then the click.
+            element.evaluate.side_effect = [RuntimeError("no highlight"), result]
+            await session.perform("click", "css=a")
+
+        await click_result({"link": "https://example.com/new"})
+        check.assert_awaited_once_with("https://example.com/new", session.config)
+        page.goto.assert_awaited_once_with("https://example.com/new", wait_until="domcontentloaded")
+        await click_result({"navigating": True})
+        page.wait_for_url.assert_awaited_once()
+        await click_result({"navigating": False})
+        page.wait_for_url.assert_awaited_once()
+        assert element.dispose.await_count == 3
+
+    asyncio.run(run())

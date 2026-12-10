@@ -221,3 +221,50 @@ def test_read_web_page_renders_scripts_and_reports_http_errors(site):
             await web_tools.read_web_page(f"{site}/", BrowserConfig(enabled=True))
 
     asyncio.run(run())
+
+
+def test_visible_chrome_that_cannot_be_reached_falls_back_to_headless(monkeypatch):
+    """``open_page`` asks for the visible browser first and launches its own when that fails."""
+    playwright_api = pytest.importorskip("playwright.async_api")
+    calls = []
+
+    class _Stop(Exception):
+        pass
+
+    class _Chromium:
+        async def connect_over_cdp(self, url, timeout):
+            calls.append(("attach", url))
+            raise OSError("connection refused")
+
+        async def launch(self, **options):
+            calls.append(("launch", options))
+            raise _Stop()
+
+    class _Playwright:
+        chromium = _Chromium()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(playwright_api, "async_playwright", lambda: _Playwright())
+
+    async def run():
+        config = BrowserConfig(cdp_url="http://127.0.0.1:9222", executable_path="/opt/chrome")
+        with pytest.raises(_Stop):
+            async with web_tools.open_page(config, allow_writes=True, visible=True):
+                pass
+        assert calls == [
+            ("attach", "http://127.0.0.1:9222"),
+            ("launch", {"headless": True, "executable_path": "/opt/chrome"}),
+        ]
+        calls.clear()
+        # The read tool never asks for the visible browser.
+        with pytest.raises(_Stop):
+            async with web_tools.open_page(config):
+                pass
+        assert [name for name, _ in calls] == ["launch"]
+
+    asyncio.run(run())

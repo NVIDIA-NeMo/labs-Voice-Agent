@@ -55,6 +55,14 @@ class BrowserConfig:
         warm_start: Start the interactive browser with the server and after each reset,
             instead of on the first action.
         start_url: Page that a warm-started browser opens.
+        cdp_url: Address of a running Chrome with remote debugging enabled, such as
+            ``http://127.0.0.1:9222``. ``interact`` then works in that visible browser, and
+            falls back to headless Chromium while it cannot be reached.
+        highlight: Outline the element that ``interact`` is about to use and type visibly,
+            for people who watch the browser.
+        fast_actions: Resolve ``css=`` targets and click with one round trip to the browser
+            instead of several. Use this when the browser is on another machine. Clicks are
+            then synthetic events, without the checks of a real pointer click.
     """
 
     enabled: bool = False
@@ -66,6 +74,9 @@ class BrowserConfig:
     concise_type_result: bool = False
     warm_start: bool = False
     start_url: str = ""
+    cdp_url: str = ""
+    highlight: bool = False
+    fast_actions: bool = False
     _origins: frozenset = field(init=False, repr=False, compare=False, default=frozenset())
 
     def __post_init__(self):
@@ -157,8 +168,16 @@ async def guard_page(page, config: BrowserConfig, allow_writes: bool = False, bl
 
 
 @asynccontextmanager
-async def open_page(config: BrowserConfig, allow_writes: bool = False):
-    """Launch headless Chromium and yield a guarded ``BrowserPage``; close the browser on exit."""
+async def open_page(config: BrowserConfig, allow_writes: bool = False, visible: bool = False):
+    """Yield a guarded ``BrowserPage`` in headless Chromium, or in a visible Chrome.
+
+    Args:
+        config: Browser options.
+        allow_writes: Let the page send requests other than GET and HEAD.
+        visible: Use the Chrome at ``config.cdp_url`` when it can be reached. That browser
+            belongs to the user: it stays open on exit, and only the tab that the tools use
+            is guarded.
+    """
     try:
         from playwright.async_api import async_playwright
     except ImportError as exc:
@@ -166,6 +185,25 @@ async def open_page(config: BrowserConfig, allow_writes: bool = False):
             "Browser tools need Playwright. Install the browser extra, then run: python -m playwright install chromium"
         ) from exc
     async with async_playwright() as playwright:
+        if visible and config.cdp_url:
+            try:
+                browser = await playwright.chromium.connect_over_cdp(config.cdp_url, timeout=4000)
+            except Exception as exc:
+                logger.warning(f"Cannot attach to Chrome at {config.cdp_url} ({exc}); using headless Chromium")
+            else:
+                logger.info(f"Browser tools attached to Chrome at {config.cdp_url}")
+                context = browser.contexts[0] if browser.contexts else await browser.new_context()
+                # Prefer a tab that already shows an allowed origin, then an empty tab. Never
+                # take over another tab, such as the one that runs the voice client.
+                origins = tuple(config.allowed_origins)
+                pages = [p for p in context.pages if origins and p.url.startswith(origins)]
+                pages += [p for p in context.pages if p.url.startswith(("about:blank", "chrome://newtab"))]
+                page = pages[0] if pages else await context.new_page()
+                await page.bring_to_front()
+                await guard_page(page, config, allow_writes, block_media=False)
+                # Leaving this block only disconnects; the user's browser stays open.
+                yield BrowserPage(page=page, mode="cdp", allowed_pages={page})
+                return
         launch = {"headless": True}
         if config.executable_path:
             launch["executable_path"] = config.executable_path

@@ -102,3 +102,6 @@ browser:
   # concise_type_result: false  # after typing, return a confirmation instead of a snapshot
   # warm_start: false  # start the browser with the server instead of on first use
   # start_url: ""  # page that a warm-started browser opens
+  # cdp_url: http://127.0.0.1:9222  # work in this visible Chrome instead of a headless browser
+  # highlight: false  # outline the element in use and type visibly
+  # fast_actions: false  # one round trip per click; for a browser on another machine

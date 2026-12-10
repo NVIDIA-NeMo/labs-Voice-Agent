@@ -99,6 +99,52 @@ The following options tune the interactive browser.
 - `warm_start` and `start_url` launch the browser with the server and open a page, so the first action is
   fast.
 
+## Visible Browser
+
+By default the interactive browser is headless. To let the user watch it, point `browser.cdp_url` at a Chrome
+that runs with remote debugging. The `interact` tool then works in a tab of that browser. The `read` tool
+stays headless, so it never disturbs the visible window.
+
+Start Chrome with a debugging port and a separate profile, as in the following example.
+
+```bash
+google-chrome --remote-debugging-port=9222 --user-data-dir=/tmp/voice-agent-chrome
+```
+
+Then set the address in the server config, as in the following example.
+
+```yaml
+browser:
+  enabled: true
+  tools: [read, interact]
+  cdp_url: http://127.0.0.1:9222
+  highlight: true
+```
+
+The tool takes a tab that already shows an origin from `allowed_origins`, then an empty tab, and otherwise
+opens a new one. It never takes over another tab. When the conversation resets or the server stops, the tool
+disconnects and leaves the browser open. While Chrome cannot be reached, the tool uses headless Chromium, and
+it moves to the visible browser on the next action after Chrome answers.
+
+When Chrome runs on a different machine from the server, such as the laptop of the user, forward the port
+instead of exposing it. Run the following command on the machine with Chrome, and keep
+`cdp_url: http://127.0.0.1:9222` on the server.
+
+```bash
+ssh -N -R 9222:127.0.0.1:9222 <server-host>
+```
+
+Two options help in this setup.
+
+- `highlight` draws a ring around the element that the tool is about to use and types text visibly.
+- `fast_actions` resolves `css=` targets and clicks with one round trip to the browser instead of several,
+  which matters when each round trip crosses a network. The click is then a sequence of synthetic events, and
+  it skips the checks that a real pointer click makes, such as whether another element covers the target.
+
+> **Protect the debugging port.** The port gives full control of the browser, including its cookies and saved
+> sessions, to anyone who can connect to it. Bind it to the loopback address, reach it through an
+> authenticated tunnel, and use a separate browser profile.
+
 ## Design
 
 The design keeps the tools general and keeps the model inside a network boundary.
@@ -140,7 +186,9 @@ Consider these limits before you rely on the tools.
   instruction, not a control. Use `blocked_selectors` and `allowed_origins` to set hard limits.
 - **Partial page coverage.** A snapshot lists at most 35 elements, with the ones in view first. The tool does
   not act inside frames, upload files, drag, or hover.
-- **No visible window.** The browser is headless, so the user cannot watch it work.
+- **Weaker isolation in a visible browser.** The request checks cover the tabs that the tool uses. Other
+  tabs, and windows that a page opens by itself, belong to the user's browser and are not checked. Downloads,
+  service workers, and WebSockets are not blocked there, and the browser keeps the user's cookies.
 - **One browser per server.** The interactive browser serves one conversation at a time.
 - **Latency.** Each `read` call launches a new browser before it loads the page. The interactive browser
   launches once, on its first action or at startup with `warm_start`.

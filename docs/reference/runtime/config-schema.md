@@ -338,6 +338,9 @@ limitations, refer to [Browser Tools](../../build-voice-agents/tools/browser-too
 | `concise_type_result` | bool | `false` | After a `type` action, return a short confirmation instead of a page snapshot |
 | `warm_start` | bool | `false` | Start the interactive browser with the server and after each reset |
 | `start_url` | string | `""` | Page that a warm-started browser opens |
+| `cdp_url` | string | `""` | DevTools address of a running Chrome that `interact` works in, such as `http://127.0.0.1:9222` |
+| `highlight` | bool | `false` | Outline the element that `interact` is about to use and type visibly |
+| `fast_actions` | bool | `false` | Resolve `css=` targets and click with one round trip to the browser |
 
 ## Related
 
