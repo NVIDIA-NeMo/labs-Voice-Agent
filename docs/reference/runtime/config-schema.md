@@ -330,7 +330,8 @@ limitations, refer to [Browser Tools](../../build-voice-agents/tools/browser-too
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | bool | `false` | Register the browser tools |
-| `tools` | list | `[read]` | Tool groups to register; `read` returns the text of one web page |
+| `tools` | list | `[read]` | Tool groups to register; `read` returns the text of one web page and `search` returns web search results |
+| `search_providers` | list | `[yahoo, bing]` | Search engines that `search` tries, in order |
 | `allowed_origins` | list | `[]` | Origins that the browser can open although they are not public, such as `http://localhost:3000` |
 | `executable_path` | string | `""` | Chromium or Chrome binary to launch instead of the Playwright build |
 

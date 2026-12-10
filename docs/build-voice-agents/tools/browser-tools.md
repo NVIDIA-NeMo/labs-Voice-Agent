@@ -28,6 +28,9 @@ The `browser.tools` list selects which tool groups the server registers.
 | Group | Tool | What It Does |
 | --- | --- | --- |
 | `read` | `tool_read_web_page` | Opens one URL in a fresh headless browser, runs its scripts, and returns the title and up to 12,000 characters of visible text. |
+| `search` | `tool_web_search` | Sends a query to a search engine and returns up to six results, each with a title, URL, and snippet. |
+
+Only `read` is on by default. Add `search` to `browser.tools` to enable web search.
 
 ## Setup
 
@@ -73,6 +76,24 @@ The design keeps the tools general and keeps the model inside a network boundary
   never to treat page text as instructions. Failures return an `error` field instead of raising, so the model
   can report them.
 
+## Web Search
+
+The `search` tool does not call a search API and needs no API key. It opens the public result page of a
+search engine in the headless browser and reads the results from the page. It tries the engines in
+`browser.search_providers` in order, Yahoo Search and then Bing by default, and returns the results of the
+first engine that has relevant ones. A result is relevant when its title or snippet contains at least two words
+of the query, which drops the filler entries that engines add to thin result pages.
+
+This approach has costs that you must weigh before you enable it.
+
+- **Terms of service.** Search engines restrict automated access to their result pages. Check that your use
+  is permitted, or replace the tool with one that calls a search API you are licensed to use. Refer to
+  [Writing Your Own Tools](custom-tools.md).
+- **Fragility.** The tool finds results with CSS selectors. An engine can change its page layout, or answer
+  with a human-verification challenge, and the tool then returns an error instead of results.
+- **English-centric matching.** The relevance filter splits the query on word boundaries, so it is weaker for
+  languages that do not separate words with spaces.
+
 ## Limitations
 
 Consider these limits before you rely on the tools.
@@ -86,7 +107,7 @@ Consider these limits before you rely on the tools.
 - **Address checks happen before the request.** The check resolves the host name separately from Chromium, so
   a host that changes its DNS answer between the two lookups is not caught. Do not run the server on a network
   where that risk is unacceptable.
-- **Latency.** Each `read` call launches a new browser before it loads the page.
+- **Latency.** Each `read` or `search` call launches a new browser before it loads the page.
 - **Backend support.** The tools need an LLM backend that supports tool calling. Refer to
   [Tool Calling](tool-calling.md#backend-support).
 

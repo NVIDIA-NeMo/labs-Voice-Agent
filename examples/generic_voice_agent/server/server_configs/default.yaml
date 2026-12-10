@@ -91,6 +91,6 @@ tts:
 # docs/build-voice-agents/tools/browser-tools.md.
 browser:
   enabled: false
-  tools: [read]  # `read`: return the text of one web page
+  tools: [read]  # `read`: return the text of one web page; `search`: return web search results
   allowed_origins: []  # non-public origins the browser may open, e.g. ["http://localhost:3000"]
   # executable_path: /usr/bin/chromium  # use this browser instead of the one Playwright installs
