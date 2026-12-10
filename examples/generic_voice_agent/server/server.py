@@ -153,6 +153,10 @@ async def run_bot_websocket(host: str, port: int):
             tools=[tool_get_city_weather, *browser_tools.tools],
         )
         resettable.append(browser_tools)
+        # With ``browser.warm_start``, launch the browser in the background so that startup
+        # and the first browser action do not wait for it.
+        browser_start = asyncio.create_task(browser_tools.start())
+        browser_start.add_done_callback(lambda done: done.cancelled() or done.exception())
     else:
         logger.info("Tool calling disabled; skipping initial tool registration.")
         if browser_tools.tools:
