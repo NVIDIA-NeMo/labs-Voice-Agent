@@ -323,8 +323,8 @@ earlier. Later segments use ordinary segmentation. With both keys set to `null` 
 ## browser
 
 Optional browser tools for the LLM, read by `build_browser_tools` in
-`nemo_voice_agent/utils/tool_calling/web_tools.py`. The block is optional, and an unknown key raises an error
-at startup. The tools register only when `llm.enable_tool_calling` is also true. For the design and
+`nemo_voice_agent/utils/tool_calling/web_tools.py`. The block is optional, and an unknown key or a value of the wrong type
+raises an error at startup. The tools register only when `llm.enable_tool_calling` is also true. For the design and
 limitations, refer to [Browser Tools](../../build-voice-agents/tools/browser-tools.md).
 
 | Key | Type | Default | Description |
