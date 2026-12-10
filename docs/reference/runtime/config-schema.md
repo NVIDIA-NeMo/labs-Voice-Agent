@@ -320,6 +320,20 @@ earlier. Later segments use ordinary segmentation. With both keys set to `null` 
 | `min_sentence_length` | int | `5` |
 | `use_legacy_eos_detection` | bool | `false` |
 
+## browser
+
+Optional browser tools for the LLM, read by `build_browser_tools` in
+`nemo_voice_agent/utils/tool_calling/web_tools.py`. The block is optional, and an unknown key raises an error
+at startup. The tools register only when `llm.enable_tool_calling` is also true. For the design and
+limitations, refer to [Browser Tools](../../build-voice-agents/tools/browser-tools.md).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Register the browser tools |
+| `tools` | list | `[read]` | Tool groups to register; `read` returns the text of one web page |
+| `allowed_origins` | list | `[]` | Origins that the browser can open although they are not public, such as `http://localhost:3000` |
+| `executable_path` | string | `""` | Chromium or Chrome binary to launch instead of the Playwright build |
+
 ## Related
 
 Use these pages for task-oriented configuration guidance and related runtime references.
@@ -329,3 +343,4 @@ Use these pages for task-oriented configuration guidance and related runtime ref
 - [Prompts](../../build-voice-agents/configure/prompts.md) — `system_prompt` / `system_prompt_suffix` authoring
 - [Environment Variables](environment.md) — `SERVER_CONFIG_PATH`, `NVIDIA_API_KEY`, ports
 - [Tool Calling](../../build-voice-agents/tools/tool-calling.md) — what `llm.enable_tool_calling` turns on
+- [Browser Tools](../../build-voice-agents/tools/browser-tools.md) — what the `browser` block turns on

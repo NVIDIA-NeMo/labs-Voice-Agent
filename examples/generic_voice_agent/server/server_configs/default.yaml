@@ -85,3 +85,12 @@ tts:
   ignore_strings:  # strings/characters to ignore in TTS
     - "*"
     - "<unk>"
+
+# Optional browser tools for the LLM (requires `llm.enable_tool_calling: true`, the `browser`
+# extra, and `python -m playwright install chromium`). Refer to
+# docs/build-voice-agents/tools/browser-tools.md.
+browser:
+  enabled: false
+  tools: [read]  # `read`: return the text of one web page
+  allowed_origins: []  # non-public origins the browser may open, e.g. ["http://localhost:3000"]
+  # executable_path: /usr/bin/chromium  # use this browser instead of the one Playwright installs

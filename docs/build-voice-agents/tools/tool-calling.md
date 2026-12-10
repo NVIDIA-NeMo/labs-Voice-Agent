@@ -156,6 +156,7 @@ questions outside the tool surface. Tune that string first when adapting a new m
 Continue with the implementation or reference guide for the tool surface you need:
 
 - [Writing Your Own Tools](custom-tools.md) — add a direct function or a component-owned tool.
+- [Browser Tools](browser-tools.md) — let the model read web pages through a guarded browser.
 - [Server Configuration](../configure/server-config.md) — how config layering and overrides work.
 - [vLLM Backend](../model-serving/vllm.md) — parser flags and server startup options.
 - [Authoring Evaluation Tools](../../evaluate/create-evaluations/authoring-tools.md) — the schema-tool path used by the eval harness.
