@@ -5,7 +5,9 @@
 The tools drive Chromium through Playwright, which is an optional dependency (the ``browser``
 extra). Nothing here is specific to a website: the model receives page text and decides what to
 do with it. Every request a page makes is checked against the same rule as the address the
-model asked for, so a public page cannot reach a private network on the model's behalf.
+model asked for, and the headless browser connects only through a local proxy that applies the
+rule again to the address it is about to connect to. A public page therefore cannot reach a
+private network on the model's behalf, even when a host name changes its DNS answer.
 """
 
 import asyncio
@@ -82,8 +84,12 @@ class BrowserConfig:
     allowed_origins: tuple[str, ...] = ()
     executable_path: str = ""
     _origins: frozenset = field(init=False, repr=False, compare=False, default=frozenset())
+    _endpoints: frozenset = field(init=False, repr=False, compare=False, default=frozenset())
 
     def __post_init__(self):
+        for option in fields(self):
+            if option.init:
+                object.__setattr__(self, option.name, _typed(option.name, getattr(self, option.name), option.default))
         unknown = sorted(set(self.tools) - set(AVAILABLE_TOOLS))
         if unknown:
             raise ValueError(f"Unknown browser tools {unknown}; choose from {list(AVAILABLE_TOOLS)}")
@@ -91,25 +97,29 @@ class BrowserConfig:
         if unknown:
             raise ValueError(f"Unknown search providers {unknown}; choose from {list(SEARCH_PROVIDERS)}")
         object.__setattr__(self, "_origins", frozenset(_origin(origin) for origin in self.allowed_origins))
+        object.__setattr__(self, "_endpoints", frozenset(_endpoint(origin) for origin in self.allowed_origins))
 
     @classmethod
     def from_mapping(cls, options: Mapping[str, Any] | None) -> "BrowserConfig":
-        """Build a config from a mapping such as a YAML block. Unknown keys are an error."""
+        """Build a config from a mapping such as a YAML block.
+
+        Unknown keys and values of the wrong type are an error. A ``None`` value keeps the
+        default.
+        """
         options = dict(options or {})
-        known = {f.name: f for f in fields(cls) if f.init}
+        known = sorted(f.name for f in fields(cls) if f.init)
         unknown = sorted(set(options) - set(known))
         if unknown:
-            raise ValueError(f"Unknown browser options {unknown}; known options are {sorted(known)}")
-        values = {}
-        for name, value in options.items():
-            if value is None:
-                continue
-            values[name] = tuple(value) if isinstance(known[name].default, tuple) else value
-        return cls(**values)
+            raise ValueError(f"Unknown browser options {unknown}; known options are {known}")
+        return cls(**{name: value for name, value in options.items() if value is not None})
 
     def allows_origin(self, url: str) -> bool:
         """True when ``url`` belongs to an origin listed in ``allowed_origins``."""
         return _origin(url) in self._origins
+
+    def allows_endpoint(self, host: str, port: int) -> bool:
+        """True when ``host`` and ``port`` are those of an origin listed in ``allowed_origins``."""
+        return (host.lower(), port) in self._endpoints
 
 
 @dataclass
@@ -121,9 +131,43 @@ class BrowserPage:
     allowed_pages: set = field(default_factory=set)
 
 
+def _typed(name: str, value: Any, default: Any) -> Any:
+    """Return ``value`` as the type of ``default``, or raise ``ValueError``.
+
+    Options often come from YAML with interpolation, which can turn a boolean into the string
+    ``"False"``. A string is truthy, so accepting it as is would enable what it disables.
+    """
+    if isinstance(default, bool):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+            return value.strip().lower() == "true"
+        raise ValueError(f"Browser option {name} must be true or false, not {value!r}")
+    if isinstance(default, tuple):
+        if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
+            return tuple(value)
+        raise ValueError(f"Browser option {name} must be a list of strings, not {value!r}")
+    if isinstance(default, int):
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+        raise ValueError(f"Browser option {name} must be a non-negative integer, not {value!r}")
+    if not isinstance(value, str):
+        raise ValueError(f"Browser option {name} must be a string, not {value!r}")
+    return value
+
+
 def _origin(url: str) -> str:
     parts = urlsplit(url.strip())
     return f"{parts.scheme}://{parts.netloc}".lower().rstrip("/")
+
+
+def _endpoint(url: str) -> tuple[str, int]:
+    parts = urlsplit(url.strip())
+    return (parts.hostname or "").lower(), parts.port or (80 if parts.scheme == "http" else 443)
+
+
+def _public(addresses: list[str]) -> bool:
+    return bool(addresses) and all(ipaddress.ip_address(address).is_global for address in addresses)
 
 
 async def check_url(url: str, config: BrowserConfig) -> None:
@@ -136,8 +180,109 @@ async def check_url(url: str, config: BrowserConfig) -> None:
     addresses = await asyncio.get_running_loop().getaddrinfo(
         parts.hostname, parts.port or 443, type=socket.SOCK_STREAM
     )
-    if not addresses or any(not ipaddress.ip_address(address[4][0]).is_global for address in addresses):
+    if not _public([address[4][0] for address in addresses]):
         raise ValueError("Browser tools can only open public websites and configured allowed origins")
+
+
+class GuardProxy:
+    """A loopback HTTP proxy that connects only to public addresses and allowed origins.
+
+    ``check_url`` looks a host name up before the browser does, so a name that answers with a
+    public address first and a private one next would pass it. The headless browser is
+    therefore launched with this proxy as its only route. The proxy resolves the name itself
+    and connects to the address that it validated, so there is no second lookup to race.
+    """
+
+    def __init__(self, config: BrowserConfig):
+        self._config = config
+        self._server = None
+        self._connections: set[asyncio.Task] = set()
+
+    async def start(self) -> str:
+        """Listen on a free loopback port and return the proxy address."""
+        self._server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
+        return f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
+
+    async def close(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            for connection in list(self._connections):
+                connection.cancel()
+            await asyncio.gather(*self._connections, return_exceptions=True)
+            self._server = None
+
+    async def _accept(self, reader, writer) -> None:
+        task = asyncio.current_task()
+        self._connections.add(task)
+        try:
+            await self._serve(reader, writer)
+        finally:
+            self._connections.discard(task)
+
+    async def _connect(self, host: str, port: int):
+        """Open a connection to ``host`` at an address that passed the public-address rule."""
+        host = host.strip("[]")
+        if self._config.allows_endpoint(host, port):
+            return await asyncio.open_connection(host, port)
+        found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addresses = [address[4][0] for address in found]
+        if not _public(addresses):
+            raise ValueError(f"{host} is not a public address or an allowed origin")
+        return await asyncio.open_connection(addresses[0], port)
+
+    async def _serve(self, reader, writer) -> None:
+        upstream = None
+        try:
+            async with asyncio.timeout(WEB_TIMEOUT_SECS):
+                head = await reader.readuntil(b"\r\n\r\n")
+                request_line, _, headers = head[:-4].partition(b"\r\n")
+                method, target, version = request_line.decode("latin-1").split(" ", 2)
+                if method == "CONNECT":
+                    host, _, port = target.rpartition(":")
+                    upstream_reader, upstream = await self._connect(host, int(port))
+                    writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                else:
+                    parts = urlsplit(target)
+                    if parts.scheme != "http" or not parts.hostname:
+                        raise ValueError("Unsupported proxy request")
+                    upstream_reader, upstream = await self._connect(parts.hostname, parts.port or 80)
+                    # One request per connection: the next request may be for another host,
+                    # which needs its own check.
+                    kept = [
+                        line
+                        for line in headers.split(b"\r\n")
+                        if line and not line.lower().startswith((b"proxy-", b"connection:"))
+                    ]
+                    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+                    upstream.write(
+                        f"{method} {path} {version}\r\n".encode("latin-1")
+                        + b"\r\n".join([*kept, b"Connection: close"])
+                        + b"\r\n\r\n"
+                    )
+        except (ValueError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, TimeoutError) as exc:
+            logger.debug(f"Browser proxy refused a connection: {type(exc).__name__}: {exc}")
+            with suppress(OSError):
+                writer.write(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+            writer.close()
+            return
+        try:
+            await asyncio.gather(_relay(reader, upstream), _relay(upstream_reader, writer))
+        finally:
+            upstream.close()
+            writer.close()
+
+
+async def _relay(reader, writer) -> None:
+    """Copy bytes until either side closes, then close the receiving side."""
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except OSError:
+        pass
+    finally:
+        writer.close()
 
 
 async def guard_page(page, config: BrowserConfig, allow_writes: bool = False, block_media: bool = True) -> None:
@@ -149,8 +294,6 @@ async def guard_page(page, config: BrowserConfig, allow_writes: bool = False, bl
         allow_writes: Let the page send requests other than GET and HEAD, such as form posts.
         block_media: Do not load images, fonts, audio, or video. The tools read text.
     """
-    from playwright.async_api import Error as BrowserError
-
     session = await page.context.new_cdp_session(page)
 
     async def route_request(event):
@@ -163,7 +306,8 @@ async def guard_page(page, config: BrowserConfig, allow_writes: bool = False, bl
             allowed = False
         else:
             allowed = not block_media or event.get("resourceType") not in {"Image", "Font", "Media"}
-        with suppress(BrowserError):
+        # The page may have closed or abandoned the request while it was being checked.
+        with suppress(Exception):
             if allowed:
                 await session.send("Fetch.continueRequest", {"requestId": request_id})
             else:
@@ -183,11 +327,22 @@ async def open_page(config: BrowserConfig, allow_writes: bool = False):
         raise RuntimeError(
             "Browser tools need Playwright. Install the browser extra, then run: python -m playwright install chromium"
         ) from exc
+    proxy = GuardProxy(config)
     async with async_playwright() as playwright:
-        launch = {"headless": True}
+        launch = {
+            "headless": True,
+            # ``<-loopback>`` sends loopback addresses through the proxy too, and the WebRTC
+            # policy keeps pages from opening connections that do not use it.
+            "proxy": {"server": await proxy.start(), "bypass": "<-loopback>"},
+            "args": ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+        }
         if config.executable_path:
             launch["executable_path"] = config.executable_path
-        browser = await playwright.chromium.launch(**launch)
+        try:
+            browser = await playwright.chromium.launch(**launch)
+        except BaseException:
+            await proxy.close()
+            raise
         try:
             context = await browser.new_context(
                 user_agent=(
@@ -220,6 +375,7 @@ async def open_page(config: BrowserConfig, allow_writes: bool = False):
             yield opened
         finally:
             await browser.close()
+            await proxy.close()
 
 
 async def read_web_page(url: str, config: BrowserConfig) -> dict:

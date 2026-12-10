@@ -16,6 +16,7 @@ from pipecat.adapters.schemas.direct_function import DirectFunctionWrapper
 from nemo_voice_agent.utils.tool_calling import web_tools
 from nemo_voice_agent.utils.tool_calling.web_tools import (
     BrowserConfig,
+    GuardProxy,
     SearchProvider,
     WebPageReader,
     WebSearcher,
@@ -318,5 +319,115 @@ def test_search_falls_back_to_the_next_provider(site):
         assert result["results"][0]["title"] == "Sea kayak rental"
         with pytest.raises(RuntimeError, match="No search provider"):
             await web_tools.search_web("sea kayak rental", config, [broken, empty])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "options,message",
+    [
+        ({"enabled": "yes"}, "enabled must be true or false"),
+        ({"enabled": 1}, "enabled must be true or false"),
+        ({"tools": "read"}, "tools must be a list of strings"),
+        ({"allowed_origins": [8080]}, "allowed_origins must be a list of strings"),
+        ({"executable_path": 7}, "executable_path must be a string"),
+    ],
+)
+def test_option_values_of_the_wrong_type_are_rejected(options, message):
+    with pytest.raises(ValueError, match=message):
+        BrowserConfig.from_mapping(options)
+    with pytest.raises(ValueError, match=message):
+        BrowserConfig(**options)
+
+
+def test_an_interpolated_false_does_not_enable_the_tools(monkeypatch):
+    """``${oc.env:FLAG,false}`` resolves to the string "False", which is truthy."""
+    from omegaconf import OmegaConf
+
+    monkeypatch.delenv("BROWSER_TEST_FLAG", raising=False)
+    block = OmegaConf.create({"enabled": "${oc.env:BROWSER_TEST_FLAG,false}"})
+    options = OmegaConf.to_container(block, resolve=True)
+    assert options == {"enabled": "false"} or options == {"enabled": "False"}
+    assert build_browser_tools(options).tools == []
+    assert BrowserConfig.from_mapping({"enabled": " TRUE "}).enabled is True
+    monkeypatch.setenv("BROWSER_TEST_FLAG", "true")
+    assert len(build_browser_tools(OmegaConf.to_container(block, resolve=True)).tools) == 1
+
+
+async def _through_proxy(proxy_url, request):
+    """Send raw bytes to the proxy and return everything it answers until it closes."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", int(proxy_url.rsplit(":", 1)[1]))
+    writer.write(request)
+    await writer.drain()
+    answer = await asyncio.wait_for(reader.read(-1), 10)
+    writer.close()
+    return answer
+
+
+def test_proxy_connects_only_to_public_addresses_and_allowed_origins(site, monkeypatch):
+    host, port = site.removeprefix("http://").split(":")
+
+    async def run():
+        get = f"GET {site}/next?x=1 HTTP/1.1\r\nHost: {host}:{port}\r\nProxy-Connection: keep-alive\r\n\r\n".encode()
+        connect = f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode()
+
+        closed = GuardProxy(BrowserConfig())
+        address = await closed.start()
+        try:
+            # The fixture site is on a loopback address and its origin is not allowed.
+            assert (await _through_proxy(address, get)).startswith(b"HTTP/1.1 403")
+            assert (await _through_proxy(address, connect)).startswith(b"HTTP/1.1 403")
+            assert (await _through_proxy(address, b"GET /relative HTTP/1.1\r\n\r\n")).startswith(b"HTTP/1.1 403")
+            assert (await _through_proxy(address, b"nonsense\r\n\r\n")).startswith(b"HTTP/1.1 403")
+
+            # A name that resolves to a private address is refused when the proxy connects,
+            # whatever an earlier lookup returned. This is the DNS rebinding case.
+            async def rebound(self, name, port, **kwargs):
+                return [(None, None, None, "", ("10.0.0.7", port))]
+
+            monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", rebound)
+            rebind = b"GET http://rebind.example/ HTTP/1.1\r\nHost: rebind.example\r\n\r\n"
+            assert (await _through_proxy(address, rebind)).startswith(b"HTTP/1.1 403")
+            assert (await _through_proxy(address, b"CONNECT rebind.example:443 HTTP/1.1\r\n\r\n")).startswith(
+                b"HTTP/1.1 403"
+            )
+            monkeypatch.undo()
+        finally:
+            await closed.close()
+
+        opened = GuardProxy(BrowserConfig(allowed_origins=(site,)))
+        address = await opened.start()
+        try:
+            answer = await _through_proxy(address, get)
+            assert answer.startswith(b"HTTP/1.0 200") or answer.startswith(b"HTTP/1.1 200")
+            assert b"Second page" in answer
+            # A tunnel to the allowed origin carries bytes in both directions.
+            reader, writer = await asyncio.open_connection("127.0.0.1", int(address.rsplit(":", 1)[1]))
+            writer.write(connect)
+            assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
+            writer.write(f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+            assert b"Fixture home" in await asyncio.wait_for(reader.read(-1), 10)
+            writer.close()
+        finally:
+            await opened.close()
+            await opened.close()
+
+    asyncio.run(run())
+
+
+@needs_chromium
+def test_a_page_cannot_reach_a_private_address_that_passed_the_first_check(site, monkeypatch):
+    """The browser itself is stopped at connection time, not only by the check before it."""
+
+    async def run():
+        # Simulate a host that looked public when it was checked: every check passes.
+        async def passes(url, config):
+            return None
+
+        monkeypatch.setattr(web_tools, "check_url", passes)
+        with pytest.raises(Exception) as refused:
+            await web_tools.read_web_page(f"{site}/next", BrowserConfig(enabled=True))
+        assert "Second page" not in str(refused.value)
+        assert "403" in str(refused.value) or "ERR_" in str(refused.value)
 
     asyncio.run(run())

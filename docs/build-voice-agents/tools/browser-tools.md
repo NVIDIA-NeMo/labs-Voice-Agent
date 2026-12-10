@@ -63,13 +63,18 @@ section of the [Server Config Schema](../../reference/runtime/config-schema.md#b
 The design keeps the tools general and keeps the model inside a network boundary.
 
 - **One configuration object.** `BrowserConfig` holds the options of one conversation. The server builds it
-  from the `browser:` block and rejects unknown keys, so a misspelled option fails at startup.
+  from the `browser:` block and rejects unknown keys and values of the wrong type, so a misspelled option
+  fails at startup. The strings `true` and `false` are accepted for boolean options, because YAML
+  interpolation such as `${oc.env:FLAG,false}` produces strings.
 - **One entry point.** `build_browser_tools(options, context)` returns a `BrowserTools` object. Its `tools`
   list goes to `register_direct_tools_to_llm`, and its `reset()` and `close()` methods release browser state
   when the conversation resets and when the server stops.
 - **Every request is checked.** A URL must use HTTP or HTTPS, carry no credentials, and resolve only to public
   IP addresses, unless its origin is in `browser.allowed_origins`. The same check runs on every request that a
   page makes, including redirects, scripts, and frames, so a public page cannot reach a private network.
+- **The rule is enforced where the connection is made.** The browser reaches the network only through a
+  proxy that the tools run on the loopback address. The proxy resolves each host name itself and connects to
+  the address that it validated, so a host that changes its DNS answer after the check gains nothing.
 - **Read-only by default.** The `read` tool blocks every request other than `GET` and `HEAD`. It also blocks
   images, fonts, media, downloads, service workers, WebSockets, and pop-up windows.
 - **Page text is data.** Results carry `untrusted_web_content: true`, and the tool description tells the model
@@ -104,9 +109,8 @@ Consider these limits before you rely on the tools.
   page behind either returns whatever text the wall shows.
 - **Prompt injection is reduced, not removed.** A page can still contain text that tries to steer the model.
   The network boundary limits what a steered model can reach.
-- **Address checks happen before the request.** The check resolves the host name separately from Chromium, so
-  a host that changes its DNS answer between the two lookups is not caught. Do not run the server on a network
-  where that risk is unacceptable.
+- **Plain HTTP uses one connection per request.** The proxy checks each destination separately, so it does
+  not reuse connections for unencrypted pages. HTTPS is not affected.
 - **Latency.** Each `read` or `search` call launches a new browser before it loads the page.
 - **Backend support.** The tools need an LLM backend that supports tool calling. Refer to
   [Tool Calling](tool-calling.md#backend-support).
