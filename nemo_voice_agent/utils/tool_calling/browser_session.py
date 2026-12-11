@@ -135,26 +135,32 @@ HIGHLIGHT_JS = r"""(el, label) => new Promise(done => {
   }, 260);
 })"""
 
-# Type visibly in one round trip: the text appears a few characters per frame. Resolves to
-# false when the element is not a text field that scripts can fill.
+# Type visibly in one round trip: the text appears a few characters per frame. The text goes
+# through the browser's own editing commands, as typed text does, so the field keeps its
+# constraints such as ``maxlength``. Resolves to false when the browser refuses the edit; the
+# caller then fills the field the ordinary way.
 TYPE_JS = r"""(el, text) => new Promise(done => {
-  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
   if (!(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) || el.readOnly || el.disabled) {
     done(false);
     return;
   }
-  el.focus();
+  try {
+    el.focus();
+    el.select();
+    if (el.value !== '' && !document.execCommand('delete')) { done(false); return; }
+  } catch (error) {
+    done(false);
+    return;
+  }
   const step = Math.max(2, Math.ceil(text.length / 45));
   let shown = 0;
   const tick = () => {
-    shown = Math.min(text.length, shown + step);
-    setter.call(el, text.slice(0, shown));
-    el.dispatchEvent(new Event('input', {bubbles: true}));
+    const chunk = text.slice(shown, shown + step);
+    shown += chunk.length;
+    if (chunk && !document.execCommand('insertText', false, chunk)) { done(false); return; }
     if (shown < text.length) setTimeout(tick, 14);
     else { el.dispatchEvent(new Event('change', {bubbles: true})); done(true); }
   };
-  setter.call(el, '');
   tick();
 })"""
 
@@ -295,16 +301,24 @@ class BrowserSession:
         except (OSError, ValueError):
             return None
 
-    async def _start(self) -> None:
+    async def _start(self) -> bool:
+        """Make sure a browser is running. True when it replaced one that was in use.
+
+        After a replacement the model's last snapshot describes a page that this browser does
+        not show, so the caller must not apply a page-dependent action to it.
+        """
+        replaced = False
         if self._manager is not None and await self._stale():
             logger.info("Browser page is gone or a visible Chrome is now reachable; starting the browser again")
             await self._stop()
+            replaced = True
         if self._manager is None:
             self._visible_tried = await self._visible_browser()
             manager = open_page(self.config, allow_writes=True, visible=True)
             self._opened = await manager.__aenter__()
             self._manager = manager
             self._page = self._opened.page
+        return replaced
 
     def _tabs(self) -> list:
         """Open pages that the tools created, in the order the browser reports them."""
@@ -432,8 +446,22 @@ class BrowserSession:
         if len(target) > 2000 or len(text) > 4000:
             raise ValueError("Browser argument exceeds size limit")
         async with self._lock, asyncio.timeout(ACTION_TIMEOUT_SECS):
-            await self._start()
+            replaced = await self._start()
             page = self._page
+            if replaced and action not in {"navigate", "new_tab"}:
+                # The action was chosen for a page of the previous browser. A label or selector
+                # could match a different element here, so show the model where it is now and
+                # let it decide again.
+                data = await self.snapshot()
+                data["browser_changed"] = True
+                if action != "snapshot":
+                    data["action_not_performed"] = action
+                    data["note"] = (
+                        "The browser was replaced, so this is a different page from the one in your "
+                        f"last snapshot and the {action} action was not performed. Review this "
+                        "snapshot and send the action again if it still applies."
+                    )
+                return data
             if action in {"navigate", "new_tab"}:
                 await check_url(target, self.config)
                 if action == "new_tab":
@@ -530,6 +558,9 @@ class BrowserSession:
                     self._page = tabs[0] if closing is page else page
                 else:
                     raise ValueError("Keep one tab open; navigate it to a new URL instead")
+                if self.mode == "cdp":
+                    # Show the user the tab that the next actions will use.
+                    await self._page.bring_to_front()
             return await self.snapshot(text if action == "find" else "")
 
     def _compact_history(self, result: dict) -> None:

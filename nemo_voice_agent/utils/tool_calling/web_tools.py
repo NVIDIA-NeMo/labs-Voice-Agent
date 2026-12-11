@@ -348,6 +348,22 @@ async def guard_page(page, config: BrowserConfig, allow_writes: bool = False, bl
     page.set_default_timeout(8000)
 
 
+def pick_tab(pages: list, config: BrowserConfig):
+    """Choose the tab of a visible browser that the tools may use, or None to open a new one.
+
+    A tab that shows an allowed origin comes first, then an empty tab. Any other tab belongs
+    to the user, such as the one that runs the voice client, and is never taken over. Origins
+    are compared whole: ``http://localhost:80`` does not match ``http://localhost:8080``.
+    """
+    for page in pages:
+        if config.allows_origin(page.url):
+            return page
+    for page in pages:
+        if page.url.startswith(("about:blank", "chrome://newtab")):
+            return page
+    return None
+
+
 @asynccontextmanager
 async def open_page(config: BrowserConfig, allow_writes: bool = False, visible: bool = False):
     """Yield a guarded ``BrowserPage`` in headless Chromium, or in a visible Chrome.
@@ -373,14 +389,14 @@ async def open_page(config: BrowserConfig, allow_writes: bool = False, visible: 
             except Exception as exc:
                 logger.warning(f"Cannot attach to Chrome at {config.cdp_url} ({exc}); using headless Chromium")
             else:
-                logger.info(f"Browser tools attached to Chrome at {config.cdp_url}")
+                # The tools did not launch this browser, so they cannot route it through the
+                # proxy: addresses are checked before each request, not at connection time.
+                logger.info(
+                    f"Browser tools attached to Chrome at {config.cdp_url}; "
+                    "connection-time address enforcement does not apply to an attached browser"
+                )
                 context = browser.contexts[0] if browser.contexts else await browser.new_context()
-                # Prefer a tab that already shows an allowed origin, then an empty tab. Never
-                # take over another tab, such as the one that runs the voice client.
-                origins = tuple(config.allowed_origins)
-                pages = [p for p in context.pages if origins and p.url.startswith(origins)]
-                pages += [p for p in context.pages if p.url.startswith(("about:blank", "chrome://newtab"))]
-                page = pages[0] if pages else await context.new_page()
+                page = pick_tab(context.pages, config) or await context.new_page()
                 await page.bring_to_front()
                 await guard_page(page, config, allow_writes, block_media=False)
                 # Leaving this block only disconnects; the user's browser stays open.

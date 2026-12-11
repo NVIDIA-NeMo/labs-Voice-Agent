@@ -519,3 +519,25 @@ def test_a_page_cannot_reach_a_private_address_that_passed_the_first_check(site,
         assert "403" in str(refused.value) or "ERR_" in str(refused.value)
 
     asyncio.run(run())
+
+
+def test_a_visible_tab_is_chosen_by_whole_origin_never_by_prefix():
+    config = BrowserConfig(allowed_origins=("http://localhost:80", "https://app.example.com"))
+    tab = lambda url: SimpleNamespace(url=url)  # noqa: E731
+    lookalikes = [
+        tab("http://localhost:8080/admin"),
+        tab("http://localhost:80.evil.example/"),
+        tab("https://app.example.com.evil.example/login"),
+        tab("https://app.example.community/"),
+        tab("https://mail.example.com/inbox"),
+    ]
+    # None of these is an allowed origin, although each shares a prefix with one.
+    assert web_tools.pick_tab(lookalikes, config) is None
+    blank = tab("about:blank")
+    assert web_tools.pick_tab([*lookalikes, blank], config) is blank
+    allowed = tab("https://app.example.com/orders?id=7")
+    assert web_tools.pick_tab([*lookalikes, blank, allowed], config) is allowed
+    assert web_tools.pick_tab([tab("http://localhost:80/")], config).url == "http://localhost:80/"
+    # Without allowed origins only an empty tab is taken.
+    assert web_tools.pick_tab([allowed], BrowserConfig()) is None
+    assert web_tools.pick_tab([allowed, blank], BrowserConfig()) is blank
