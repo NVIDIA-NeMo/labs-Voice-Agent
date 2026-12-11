@@ -126,9 +126,22 @@ browser:
 ```
 
 The tool takes a tab that already shows an origin from `allowed_origins`, then an empty tab, and otherwise
-opens a new one. It never takes over another tab. When the conversation resets or the server stops, the tool
-disconnects and leaves the browser open. While Chrome cannot be reached, the tool uses headless Chromium, and
-it moves to the visible browser on the next action after Chrome answers.
+opens a new one. It compares whole origins, so a tab on another host or port that merely starts with the
+same characters is not taken, and it never takes over another tab. When the model switches tabs, the tool
+brings the selected tab forward. When the conversation resets or the server stops, the tool disconnects and
+leaves the browser open.
+
+While Chrome cannot be reached, the tool uses headless Chromium, and it moves to the visible browser on the
+next action after Chrome answers. The page in the visible browser is not the page that the model last saw.
+Unless that action is `navigate` or `new_tab`, the tool therefore does not perform it: it returns a snapshot
+of the new page, marked `browser_changed`, and the model sends the action again if it still applies. The same
+happens when a browser is replaced because its page was closed.
+
+The network guarantee is narrower in a visible browser. The tools check the address of every request that
+their tabs make before the request is sent, but they cannot make the browser connect through the checking
+proxy, because they did not launch it. A host that changes its DNS answer between the check and the
+connection can therefore reach a private address from a visible browser. Use the headless browser where
+that risk is not acceptable.
 
 When Chrome runs on a different machine from the server, such as the laptop of the user, forward the port
 instead of exposing it. Run the following command on the machine with Chrome, and keep
@@ -140,7 +153,9 @@ ssh -N -R 9222:127.0.0.1:9222 <server-host>
 
 Two options help in this setup.
 
-- `highlight` draws a ring around the element that the tool is about to use and types text visibly.
+- `highlight` draws a ring around the element that the tool is about to use and types text visibly. The text
+  is entered through the browser's own editing commands, so a field keeps its constraints, such as a length
+  limit.
 - `fast_actions` resolves `css=` targets and clicks with one round trip to the browser instead of several,
   which matters when each round trip crosses a network. The click is then a sequence of synthetic events, and
   it skips the checks that a real pointer click makes, such as whether another element covers the target.
@@ -163,9 +178,11 @@ The design keeps the tools general and keeps the model inside a network boundary
 - **Every request is checked.** A URL must use HTTP or HTTPS, carry no credentials, and resolve only to public
   IP addresses, unless its origin is in `browser.allowed_origins`. The same check runs on every request that a
   page makes, including redirects, scripts, and frames, so a public page cannot reach a private network.
-- **The rule is enforced where the connection is made.** The browser reaches the network only through a
-  proxy that the tools run on the loopback address. The proxy resolves each host name itself and connects to
-  the address that it validated, so a host that changes its DNS answer after the check gains nothing.
+- **In the headless browser, the rule is enforced where the connection is made.** The headless browser
+  reaches the network only through a proxy that the tools run on the loopback address. The proxy resolves
+  each host name itself and connects to the address that it validated, so a host that changes its DNS answer
+  after the check gains nothing. This does not hold for a visible browser, which the tools do not launch.
+  Refer to [Visible Browser](#visible-browser).
 - **Read-only by default.** The `read` tool blocks every request other than `GET` and `HEAD`. It also blocks
   images, fonts, media, downloads, service workers, WebSockets, and pop-up windows. The `interact` tool allows
   other request methods, because forms need them, and keeps every other block.
@@ -222,7 +239,7 @@ Consider these limits before you rely on the tools.
   tabs, and windows that a page opens by itself, belong to the user's browser and are not checked. Downloads,
   service workers, and WebSockets are not blocked there, and the browser keeps the user's cookies.
   Addresses are checked before each request, but the proxy that enforces the rule at connection time applies
-  only to the headless browser.
+  only to the headless browser, so DNS rebinding is not prevented there.
 - **One browser per server.** The interactive browser serves one conversation at a time.
 - **Latency.** Each `read` or `search` call launches a new browser before it loads the page. The interactive browser
   launches once, on its first action or at startup with `warm_start`.

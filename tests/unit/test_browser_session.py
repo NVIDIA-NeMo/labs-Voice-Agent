@@ -230,6 +230,11 @@ def test_highlight_and_fast_actions_in_the_headless_browser(site):
             snapshot = await browser.perform("navigate", f"{site}/form")
             await browser.perform("type", "css=input[name=q]", "typed visibly")
             assert await browser._page.locator("[data-browser-tool-highlight]").count() == 1
+            # Visible typing is ordinary input: a field with a length limit keeps its limit.
+            await browser.perform("type", "Code", "ABCDEF")
+            assert await browser._page.locator("input[name=code]").input_value() == "ABC"
+            await browser.perform("type", "Code", "Z")
+            assert await browser._page.locator("input[name=code]").input_value() == "Z"
             assert "Submitted typed visibly" in (await browser.perform("click", "css=form button"))["text"]
             # Highlighting does not break elements that the visible typing cannot fill.
             snapshot = await browser.perform("select", "css=select", "Medium")
@@ -270,17 +275,35 @@ def test_visible_chrome_is_used_when_reachable_and_left_open(site):
         async with async_playwright() as playwright:
             try:
                 # Nothing listens yet: the session falls back to the headless browser.
-                await browser.perform("navigate", f"{site}/")
+                await browser.perform("navigate", f"{site}/form")
                 assert browser.mode == "headless"
                 chrome = await playwright.chromium.launch(args=[f"--remote-debugging-port={port}"])
                 try:
-                    # The next action notices the visible browser and moves to it.
+                    # The user's browser already shows a form with the same labels as the page
+                    # that the headless browser is on.
+                    user = await playwright.chromium.connect_over_cdp(config.cdp_url)
+                    tab = await user.contexts[0].new_page()
+                    await tab.goto(f"{site}/form?visible")
+                    # The next action notices the visible browser and moves to it. It is not
+                    # applied to the other page: the model gets that page's snapshot instead.
+                    result = await browser.perform("type", "Code", "XYZ")
+                    assert browser.mode == "cdp" and result["browser_changed"]
+                    assert result["action_not_performed"] == "type" and "not performed" in result["note"]
+                    assert result["url"] == f"{site}/form?visible" and result["elements"]
+                    assert await tab.locator("input[name=code]").input_value() == ""
+                    # Sent again, the action applies to the page that the model has now seen.
+                    await browser.perform("type", "Code", "XY")
+                    assert await tab.locator("input[name=code]").input_value() == "XY"
+                    # With highlighting, the length limit of the field still holds.
+                    await browser.perform("type", "Code", "ABCDEF")
+                    assert await tab.locator("input[name=code]").input_value() == "ABC"
                     snapshot = await browser.perform("navigate", f"{site}/form")
                     assert browser.mode == "cdp" and snapshot["title"] == "Form"
                     await browser.perform("type", "Search", "seen by the user")
                     assert "Submitted seen by the user" in (await browser.perform("click", "Go"))["text"]
                     snapshot = await browser.perform("new_tab", f"{site}/second")
                     assert len(snapshot["tabs"]) == 2
+                    assert (await browser.perform("switch_tab", "0"))["url"] == f"{site}/form"
                     with pytest.raises(ValueError, match="public websites"):
                         await browser.perform("navigate", "http://127.0.0.1:9/")
                     await browser.close()
@@ -588,5 +611,68 @@ def test_the_result_is_delivered_once_when_compaction_fails(monkeypatch):
         callback = AsyncMock()
         await browser.tool_browser(SimpleNamespace(result_callback=callback), "click", "1:e0")
         callback.assert_awaited_once_with(result)
+
+    asyncio.run(run())
+
+
+def test_an_action_is_not_applied_to_a_browser_that_replaced_the_one_it_was_chosen_for(monkeypatch):
+    async def run():
+        session, old_page = _fake_session()
+        _, new_page = _fake_session()
+        old_page.is_closed.return_value = True
+        manager = SimpleNamespace(
+            __aenter__=AsyncMock(return_value=BrowserPage(page=new_page, mode="cdp", allowed_pages={new_page})),
+            __aexit__=AsyncMock(),
+        )
+        monkeypatch.setattr(browser_session, "open_page", MagicMock(return_value=manager))
+        element = AsyncMock(side_effect=AssertionError("the element must not be looked up"))
+        monkeypatch.setattr(session, "_element", element)
+
+        result = await session.perform("type", "Code", "XYZ")
+        assert result["browser_changed"] and result["action_not_performed"] == "type"
+        assert result["elements"] == [{"ref": "1:e0", "tag": "a"}] and "not performed" in result["note"]
+        element.assert_not_awaited()
+
+        # The same holds for every action that depends on the page, and a plain snapshot is
+        # marked without a refusal.
+        for action in ("click", "press", "select", "scroll", "find", "read", "back", "close_tab"):
+            new_page.is_closed.return_value = True
+            assert (await session.perform(action, "x"))["action_not_performed"] == action
+            new_page.is_closed.return_value = False
+        new_page.is_closed.return_value = True
+        marked = await session.perform("snapshot")
+        assert marked["browser_changed"] and "action_not_performed" not in marked
+        new_page.is_closed.return_value = False
+
+        # Navigation does not depend on the old page, and later actions run as usual.
+        monkeypatch.setattr(browser_session, "check_url", AsyncMock())
+        new_page.is_closed.return_value = True
+        assert "browser_changed" not in await session.perform("navigate", "https://example.com/")
+        new_page.is_closed.return_value = False
+        assert "browser_changed" not in await session.perform("scroll", "down")
+
+    asyncio.run(run())
+
+
+def test_switching_tabs_in_a_visible_browser_brings_the_tab_forward():
+    async def run():
+        session, first = _fake_session()
+        _, second = _fake_session()
+        for page in (first, second):
+            page.context.pages = [first, second]
+            page.bring_to_front = AsyncMock()
+        second.context = first.context
+        session._opened.allowed_pages.add(second)
+
+        await session.perform("switch_tab", "1")
+        second.bring_to_front.assert_not_awaited()  # headless: nothing to show
+        session._opened.mode = "cdp"
+        await session.perform("switch_tab", "0")
+        first.bring_to_front.assert_awaited_once()
+        await session.perform("switch_tab", "1")
+        second.bring_to_front.assert_awaited_once()
+        # Closing the active tab shows the one that the session falls back to.
+        await session.perform("close_tab", "1")
+        assert first.bring_to_front.await_count == 2 and session._page is first
 
     asyncio.run(run())
