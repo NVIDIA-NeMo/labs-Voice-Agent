@@ -1,0 +1,454 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""The interactive browser session, against a local website and against fakes."""
+
+import asyncio
+import functools
+import http.server
+import json
+import threading
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from pipecat.adapters.schemas.direct_function import DirectFunctionWrapper
+
+from nemo_voice_agent.utils.tool_calling import browser_session
+from nemo_voice_agent.utils.tool_calling.browser_session import BrowserSession
+from nemo_voice_agent.utils.tool_calling.web_tools import BrowserConfig, BrowserPage, build_browser_tools
+
+
+FORM = """<title>Form</title>
+<form onsubmit="event.preventDefault();document.getElementById('out').innerText='Submitted '+this.q.value">
+  <label>Search<input name="q"></label><button>Go</button></form>
+<label>Size<select><option>Small</option><option>Medium</option></select></label>
+<input type="password" value="do-not-expose"><p id="out"></p>
+<label>Code<input name="code" maxlength="3"></label>
+<button id="pay" onclick="document.getElementById('out').innerText='Paid'">Pay now</button>"""
+
+PAGES = {
+    "/": "<title>Home</title><h1>Fixture home</h1><a href='/form'>Open form</a>"
+    "<a href='/second' target='_blank'>New window</a><div style='height:3000px'></div><p>Footer note</p>",
+    "/form": FORM,
+    "/second": "<title>Second</title><p>Second page</p>",
+}
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = PAGES.get(self.path.split("?")[0])
+        self.send_response(200 if body is not None else 404)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write((body or "not found").encode())
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def site():
+    """A local website, reachable only because its origin is listed in ``allowed_origins``."""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def needs_chromium(test):
+    """Skip a test when Playwright or its Chromium build is not installed."""
+
+    @functools.wraps(test)
+    def wrapper(*args, **kwargs):
+        pytest.importorskip("playwright.async_api")
+        try:
+            return test(*args, **kwargs)
+        except Exception as exc:
+            if "Executable doesn't exist" in str(exc) or "playwright install" in str(exc):
+                pytest.skip("Chromium is not installed; run: python -m playwright install chromium")
+            raise
+
+    return wrapper
+
+
+def _config(site, **options):
+    return BrowserConfig(enabled=True, tools=("interact",), allowed_origins=(site,), settle_ms=0, **options)
+
+
+def _ref(snapshot, **wanted):
+    """The ref of the first element of ``snapshot`` whose fields equal ``wanted``."""
+    return next(e["ref"] for e in snapshot["elements"] if all(e.get(k) == v for k, v in wanted.items()))
+
+
+# --- Against a real browser and a local website -------------------------------------------
+
+
+@needs_chromium
+def test_forms_keep_their_state_and_old_refs_are_rejected(site):
+    async def run():
+        browser = BrowserSession(_config(site))
+        try:
+            snapshot = await browser.perform("navigate", f"{site}/form")
+            assert browser.mode == "headless" and snapshot["title"] == "Form" and snapshot["untrusted_web_content"]
+            assert "do-not-expose" not in str(snapshot)
+            assert "do-not-expose" not in str(await browser.perform("read", 'input[type="password"]'))
+            snapshot = await browser.perform("find", "Search")
+            assert snapshot["text_match_found"]
+            field = _ref(snapshot, tag="input", name="q")
+            snapshot = await browser.perform("type", field, "white shorts")
+            with pytest.raises(ValueError, match="stale"):
+                await browser.perform("click", field)
+            snapshot = await browser.perform("press", _ref(snapshot, tag="input", name="q"), "Enter")
+            assert "Submitted white shorts" in snapshot["text"]
+            snapshot = await browser.perform("select", _ref(snapshot, tag="select"), "Medium")
+            assert next(e for e in snapshot["elements"] if e["tag"] == "select")["value"] == "Medium"
+            field = _ref(snapshot, tag="input", name="q")
+            await browser._page.locator("input[name=q]").evaluate("el => el.outerHTML = '<input name=q>'")
+            with pytest.raises(ValueError, match="replaced"):
+                await browser.perform("type", field, "new text")
+            # Exact visible labels and css= selectors work without a ref.
+            await browser.perform("type", "Search", "label entry")
+            assert "Submitted label entry" in (await browser.perform("click", "Go"))["text"]
+            await browser.perform("type", "css=input[name=q]", "CSS entry")
+            with pytest.raises(ValueError, match="No visible element"):
+                await browser.perform("click", "Not on the page")
+            with pytest.raises(ValueError, match="Provide a current ref"):
+                await browser.perform("click", "")
+            await browser._page.set_content("<button>Duplicate</button><button>Duplicate</button>")
+            with pytest.raises(ValueError, match="ambiguous"):
+                await browser.perform("click", "Duplicate")
+        finally:
+            await browser.close()
+        assert browser._manager is None and browser.mode == ""
+
+    asyncio.run(run())
+
+
+@needs_chromium
+def test_navigation_history_tabs_and_scrolling(site):
+    async def run():
+        browser = BrowserSession(_config(site))
+        try:
+            snapshot = await browser.perform("navigate", f"{site}/")
+            assert [tab["active"] for tab in snapshot["tabs"]] == [True]
+            snapshot = await browser.perform("click", _ref(snapshot, label="Open form"))
+            assert snapshot["url"] == f"{site}/form"
+            assert (await browser.perform("back"))["url"] == f"{site}/"
+            assert (await browser.perform("forward"))["url"] == f"{site}/form"
+            assert (await browser.perform("reload"))["title"] == "Form"
+            # A new-window link opens in the same guarded tab.
+            snapshot = await browser.perform("navigate", f"{site}/")
+            snapshot = await browser.perform("click", _ref(snapshot, label="New window"))
+            assert snapshot["url"] == f"{site}/second" and len(snapshot["tabs"]) == 1
+            snapshot = await browser.perform("new_tab", f"{site}/")
+            assert [tab["active"] for tab in snapshot["tabs"]] == [False, True]
+            assert (await browser.perform("switch_tab", "0"))["url"] == f"{site}/second"
+            with pytest.raises(ValueError, match="Unknown tab"):
+                await browser.perform("switch_tab", "7")
+            snapshot = await browser.perform("close_tab", "0")
+            assert len(snapshot["tabs"]) == 1 and snapshot["url"] == f"{site}/"
+            with pytest.raises(ValueError, match="Keep one tab"):
+                await browser.perform("close_tab")
+            await browser.perform("scroll", "down")
+            assert await browser._page.evaluate("scrollY") == 700
+            await browser.perform("scroll", "-200")
+            assert await browser._page.evaluate("scrollY") == 500
+            snapshot = await browser.perform("find", "", "Footer note")
+            assert snapshot["text_match_found"] and await browser._page.evaluate("scrollY") > 1000
+            await browser.perform("wait", "10")
+            # Only allowed origins and public addresses can be opened.
+            with pytest.raises(ValueError, match="public websites"):
+                await browser.perform("navigate", "http://127.0.0.1:9/")
+        finally:
+            await browser.close()
+
+    asyncio.run(run())
+
+
+@needs_chromium
+def test_blocked_selectors_concise_typing_and_restart(site):
+    async def run():
+        browser = BrowserSession(_config(site, blocked_selectors=("#pay",), concise_type_result=True))
+        try:
+            await browser.perform("navigate", f"{site}/form")
+            with pytest.raises(ValueError, match="blocked by configuration"):
+                await browser.perform("click", "Pay now")
+            assert await browser._page.locator("#out").inner_text() == ""
+            result = await browser.perform("type", "Search", "kayak")
+            assert result["ok"] and result["field_now_contains_exactly_the_text"] and result["characters"] == 5
+            assert "elements" not in result and "Do not type it again" in result["note"]
+            # A field that shortens the text is reported as a failed edit, with what it holds.
+            result = await browser.perform("type", "Code", "ABCDEF")
+            assert result["ok"] is False and result["field_now_contains_exactly_the_text"] is False
+            assert result["field_value"] == "ABC" and result["characters"] == 3
+            assert result["characters_requested"] == 6
+            assert "does not contain the requested text" in result["note"]
+            assert "Do not type it again" not in result["note"]
+            # A page that was closed behind the session's back is replaced on the next action.
+            await browser._page.close()
+            assert (await browser.perform("navigate", f"{site}/second"))["title"] == "Second"
+        finally:
+            await browser.close()
+
+    asyncio.run(run())
+
+
+@needs_chromium
+def test_warm_start_opens_the_start_url_and_reset_clears_state(site):
+    async def run():
+        built = build_browser_tools(
+            {
+                "enabled": True,
+                "tools": ["interact"],
+                "allowed_origins": [site],
+                "settle_ms": 0,
+                "warm_start": True,
+                "start_url": f"{site}/form",
+            }
+        )
+        session = built.session
+        try:
+            await built.start()
+            assert session._page.url == f"{site}/form"
+            await session.perform("type", "Search", "to be forgotten")
+            await built.reset()
+            assert session._page.url == f"{site}/form"
+            assert await session._page.locator("input[name=q]").input_value() == ""
+        finally:
+            await built.close()
+        assert session._manager is None
+
+    asyncio.run(run())
+
+
+# --- Against fakes, so that these run where no browser is installed -----------------------
+
+
+def _fake_session(config=None, context=None):
+    """A session whose browser is a mock, with one open page at https://example.com/."""
+    page = MagicMock()
+    page.url = "https://example.com/"
+    page.is_closed.return_value = False
+    page.context.browser.is_connected.return_value = True
+    page.context.pages = [page]
+    for name in ("goto", "wait_for_timeout", "go_back", "go_forward", "reload", "wait_for_function", "close"):
+        setattr(page, name, AsyncMock())
+    page.wait_for_load_state = AsyncMock()
+
+    async def evaluate(script, arg=None):
+        if script is browser_session.SNAPSHOT_JS:
+            return {"title": "Example", "text": "hello", "elements": [{"ref": "e0", "tag": "a", "disabled": False}]}
+        return None
+
+    page.evaluate = AsyncMock(side_effect=evaluate)
+    session = BrowserSession(config or BrowserConfig(settle_ms=0), context)
+    session._manager = SimpleNamespace(__aexit__=AsyncMock())
+    session._opened = BrowserPage(page=page, allowed_pages={page})
+    session._page = page
+    return session, page
+
+
+def test_tool_schema_and_errors_are_delivered_once(monkeypatch):
+    async def run():
+        browser = BrowserSession()
+        DirectFunctionWrapper(browser.tool_browser)
+        callback = AsyncMock()
+        monkeypatch.setattr(browser, "perform", AsyncMock(side_effect=ValueError("stale ref")))
+        await browser.tool_browser(SimpleNamespace(result_callback=callback), "click", "1:e2")
+        callback.assert_awaited_once()
+        assert "stale ref" in callback.call_args.args[0]["error"]
+        monkeypatch.setattr(browser, "perform", AsyncMock(return_value={"title": "ok"}))
+        callback.reset_mock()
+        await browser.tool_browser(SimpleNamespace(result_callback=callback), "snapshot")
+        callback.assert_awaited_once_with({"title": "ok"})
+
+    asyncio.run(run())
+
+
+def test_arguments_are_validated_before_the_browser_starts():
+    async def run():
+        browser = BrowserSession()
+        with pytest.raises(ValueError, match="Unknown browser action"):
+            await browser.perform("purchase")
+        with pytest.raises(ValueError, match="size limit"):
+            await browser.perform("type", "css=input", "x" * 4001)
+        assert browser._manager is None and browser.mode == ""
+        await browser.close()
+
+    asyncio.run(run())
+
+
+def test_actions_on_a_fake_page(monkeypatch):
+    async def run():
+        session, page = _fake_session()
+        monkeypatch.setattr(browser_session, "check_url", AsyncMock())
+        snapshot = await session.perform("navigate", "https://example.com/next")
+        page.goto.assert_awaited_once_with("https://example.com/next", wait_until="domcontentloaded", timeout=15000)
+        assert snapshot["elements"] == [{"ref": "1:e0", "tag": "a"}]
+        assert snapshot["tabs"] == [{"id": "0", "url": "https://example.com/", "active": True}]
+        for action, method in (("back", page.go_back), ("forward", page.go_forward), ("reload", page.reload)):
+            await session.perform(action)
+            method.assert_awaited_once()
+        await session.perform("scroll", "up")
+        assert page.evaluate.await_args_list[-2].args == ("y => window.scrollBy(0, y)", -700)
+        await session.perform("scroll", "99999")
+        assert page.evaluate.await_args_list[-2].args[1] == 4000
+        await session.perform("wait", "99999")
+        page.wait_for_timeout.assert_awaited_with(3000)
+        await session.perform("find", "needle")
+        assert page.evaluate.await_args_list[-2].args == (browser_session.FIND_JS, "needle")
+        page.locator.return_value.evaluate_all = AsyncMock(return_value=[{"tag": "P"}])
+        assert (await session.perform("read", "p"))["matches"] == [{"tag": "P"}]
+        assert session._generation == 8
+        with pytest.raises(ValueError, match="Keep one tab"):
+            await session.perform("close_tab", "0")
+
+    asyncio.run(run())
+
+
+def test_a_dead_page_restarts_the_browser(monkeypatch):
+    async def run():
+        session, page = _fake_session()
+        old_manager = session._manager
+        page.is_closed.return_value = True
+        new_page = MagicMock()
+        manager = SimpleNamespace(
+            __aenter__=AsyncMock(return_value=BrowserPage(page=new_page, allowed_pages={new_page})),
+            __aexit__=AsyncMock(),
+        )
+        open_page = MagicMock(return_value=manager)
+        monkeypatch.setattr(browser_session, "open_page", open_page)
+        await session._start()
+        old_manager.__aexit__.assert_awaited_once()
+        open_page.assert_called_once_with(session.config, allow_writes=True)
+        assert session._page is new_page and session.mode == "headless"
+        await session.close()
+        manager.__aexit__.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_a_failed_warm_start_is_logged_not_raised(monkeypatch):
+    async def run():
+        session = BrowserSession(BrowserConfig(warm_start=True))
+        monkeypatch.setattr(session, "_start", AsyncMock(side_effect=RuntimeError("no browser")))
+        await session.reset()
+        session._start.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_build_browser_tools_wires_the_session(monkeypatch):
+    async def run():
+        built = build_browser_tools({"enabled": True, "tools": ["read", "interact"]}, context="context")
+        assert [tool.__name__ for tool in built.tools] == ["tool_read_web_page", "tool_browser"]
+        assert built.session._context == "context"
+        monkeypatch.setattr(built.session, "warm", AsyncMock())
+        monkeypatch.setattr(built.session, "reset", AsyncMock())
+        monkeypatch.setattr(built.session, "close", AsyncMock())
+        await built.start()
+        built.session.warm.assert_not_awaited()
+        await built.reset()
+        await built.close()
+        built.session.reset.assert_awaited_once()
+        built.session.close.assert_awaited_once()
+
+        warm = build_browser_tools({"enabled": True, "tools": ["interact"], "warm_start": True})
+        monkeypatch.setattr(warm.session, "warm", AsyncMock())
+        await warm.start()
+        warm.session.warm.assert_awaited_once()
+
+        assert build_browser_tools({"enabled": True}).session is None
+
+    asyncio.run(run())
+
+
+def test_history_compaction_keeps_current_refs_tool_pairs_and_recent_facts():
+    snapshot = {
+        "url": "https://example.com",
+        "title": "Product",
+        "text": "A" * 10000 + "Price 24.49 Medium White",
+        "elements": [{"ref": "4:e0"}],
+    }
+    messages = [
+        {"role": "assistant", "tool_calls": [{"id": "browser-1", "function": {"name": "tool_browser"}}]},
+        {"role": "tool", "tool_call_id": "browser-1", "content": json.dumps(snapshot)},
+        {"role": "assistant", "content": "Working", "tool_calls": None},
+        {"role": "tool", "tool_call_id": "unrelated", "content": "unrelated tool result"},
+    ]
+    browser = BrowserSession(context=SimpleNamespace(get_messages=lambda: messages))
+    browser._generation = 4
+    # An action without a snapshot keeps the observation that carries the current refs.
+    browser._compact_history({"matches": []})
+    assert json.loads(messages[1]["content"])["elements"] == [{"ref": "4:e0"}]
+    browser._generation = 5
+    browser._compact_history({"elements": []})
+    compact = json.loads(messages[1]["content"])
+    assert compact["browser_observation_compacted"] and "24.49 Medium White" in compact["text_excerpt"]
+    assert "elements" not in compact and len(messages[1]["content"]) < 2500
+    assert messages[1]["tool_call_id"] == "browser-1"
+    assert messages[3]["content"] == "unrelated tool result"
+
+
+def test_history_compaction_drops_excerpts_of_old_observations():
+    messages = []
+    for index in range(12):
+        call = f"call-{index}"
+        result = {"url": f"https://example.com/{index}", "text": "page text", "error": "x" if index == 0 else ""}
+        messages.append({"role": "assistant", "tool_calls": [{"id": call, "function": {"name": "tool_browser"}}]})
+        messages.append({"role": "tool", "tool_call_id": call, "content": json.dumps(result)})
+    messages.append({"role": "assistant", "tool_calls": [{"id": "bad", "function": {"name": "tool_browser"}}]})
+    messages.append({"role": "tool", "tool_call_id": "bad", "content": "not json"})
+    browser = BrowserSession(context=SimpleNamespace(get_messages=lambda: messages))
+    browser._compact_history({"elements": []})
+    oldest, newest = json.loads(messages[1]["content"]), json.loads(messages[23]["content"])
+    assert "text_excerpt" not in oldest and oldest["error"] == "x" and "Older observation" in oldest["notice"]
+    assert newest["text_excerpt"] == "page text"
+    assert messages[25]["content"] == "not json"
+    # A second pass leaves recent summaries as they are.
+    before = messages[23]["content"]
+    browser._compact_history({"elements": []})
+    assert messages[23]["content"] == before
+
+
+def test_the_result_is_delivered_once_with_provider_specific_messages_in_the_context(monkeypatch):
+    """A real Pipecat context can hold messages that are not mappings."""
+    from pipecat.processors.aggregators.llm_context import LLMContext, LLMSpecificMessage
+
+    old = {"url": "https://example.com", "title": "Old", "text": "old page", "elements": [{"ref": "1:e0"}]}
+    context = LLMContext(
+        messages=[
+            {"role": "user", "content": "open the page"},
+            {"role": "assistant", "tool_calls": [{"id": "b1", "function": {"name": "tool_browser"}}]},
+            {"role": "tool", "tool_call_id": "b1", "content": json.dumps(old)},
+        ]
+    )
+    specific = LLMSpecificMessage(llm="provider", message={"thought_signature": "opaque"})
+    context.add_message(specific)
+
+    async def run():
+        browser = BrowserSession(context=context)
+        browser._generation = 2
+        result = {"title": "New", "elements": [{"ref": "2:e0"}]}
+        monkeypatch.setattr(browser, "perform", AsyncMock(return_value=result))
+        callback = AsyncMock()
+        await browser.tool_browser(SimpleNamespace(result_callback=callback), "snapshot")
+        callback.assert_awaited_once_with(result)
+
+    asyncio.run(run())
+    messages = context.get_messages()
+    # The old observation was shortened, and the provider-specific message was not touched.
+    assert json.loads(messages[2]["content"])["browser_observation_compacted"]
+    assert messages[3] is specific and specific.message == {"thought_signature": "opaque"}
+
+
+def test_the_result_is_delivered_once_when_compaction_fails(monkeypatch):
+    async def run():
+        browser = BrowserSession(context=SimpleNamespace(get_messages=lambda: 1 / 0))
+        result = {"title": "Submitted"}
+        monkeypatch.setattr(browser, "perform", AsyncMock(return_value=result))
+        callback = AsyncMock()
+        await browser.tool_browser(SimpleNamespace(result_callback=callback), "click", "1:e0")
+        callback.assert_awaited_once_with(result)
+
+    asyncio.run(run())
