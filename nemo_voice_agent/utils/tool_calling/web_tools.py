@@ -420,16 +420,22 @@ class WebPageReader:
 
 
 def _source_url(url: str) -> str:
-    """Return the address a search result points to, without the engine's redirect wrapper."""
+    """Return the address a search result points to, without the engine's redirect wrapper.
+
+    Only the redirect addresses of the engines themselves are unwrapped. Any other address is
+    returned as it is, whatever its query string looks like, so the model cites the page that
+    the result links to.
+    """
     parts = urlsplit(url)
-    host = parts.hostname or ""
-    wrapped = parse_qs(parts.query).get("u", [""])[0]
-    if host.endswith("bing.com") and wrapped.startswith("a1"):
-        with suppress(ValueError):
-            encoded = wrapped[2:]
-            url = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
-    elif host.endswith("yahoo.com"):
-        if match := re.search(r"/RU=(.*?)/R[KSO]=", url):
+    host = (parts.hostname or "").lower()
+    if host in {"bing.com", "www.bing.com"} and parts.path.startswith("/ck/a"):
+        wrapped = parse_qs(parts.query).get("u", [""])[0]
+        if wrapped.startswith("a1"):
+            with suppress(ValueError):
+                encoded = wrapped[2:]
+                url = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
+    elif host == "r.search.yahoo.com":
+        if match := re.search(r"/RU=(.*?)/R[KSO]=", parts.path):
             url = unquote(match[1])
     return url if urlsplit(url).scheme in {"http", "https"} else ""
 
@@ -438,9 +444,14 @@ def _relevant_results(query: str, results: list[dict]) -> list[dict]:
     """Keep results whose title or snippet contains at least two words of the query.
 
     Engines pad thin result pages with entries that match a single word. Returning those
-    invites the model to answer from an unrelated page.
+    invites the model to answer from an unrelated page. A query of one word needs that word,
+    and single characters count only when the query has nothing longer, so that short terms
+    such as ``AI`` or ``UK`` are matched and a stray ``a`` is not.
     """
-    terms = {word for word in re.findall(r"\w+", query.lower()) if len(word) > 2}
+    words = set(re.findall(r"\w+", query.lower()))
+    terms = {word for word in words if len(word) > 1} or words
+    if not terms:
+        return []
     selected = []
     for row in results:
         url = _source_url(row["url"])

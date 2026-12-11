@@ -36,6 +36,15 @@ PAGES = {
         "<div class='hit'><a href='javascript:void(0)'><h3>Sea kayak rental advert</h3></a></div>"
     ),
     "/empty": "<title>Results</title><p>No results.</p>",
+    "/unrelated": (
+        "<title>Results</title>"
+        "<div class='hit'><a href='https://example.com/garden'><h3>Garden furniture</h3></a>"
+        "<p>Chairs and tables for the patio.</p></div>"
+    ),
+    "/related": (
+        "<title>Results</title>"
+        "<div class='hit'><a href='https://example.org/ai'><h3>What is AI</h3></a><p>An introduction.</p></div>"
+    ),
 }
 
 
@@ -258,6 +267,15 @@ def test_search_result_links_lose_their_redirect_wrapper():
     assert web_tools._source_url("https://www.bing.com/ck/a?u=a1%%%") == ""
     assert web_tools._source_url(target) == target
     assert web_tools._source_url("javascript:void(0)") == ""
+    # An ordinary page keeps its address, even on a look-alike host with a look-alike query.
+    for article in (
+        f"https://www.climbing.com/skills/article?u=a1{encoded}",
+        f"https://notbing.com/ck/a?u=a1{encoded}",
+        f"https://www.bing.com/news/story?u=a1{encoded}",
+        "https://myyahoo.com/blog/RU=https%3A%2F%2Fexample.org/RK=2/RS=abc",
+        "https://news.yahoo.com/story?next=/RU=https%3A%2F%2Fexample.org/RK=2/",
+    ):
+        assert web_tools._source_url(article) == article
 
 
 def test_search_discards_results_that_match_a_single_query_word():
@@ -270,6 +288,18 @@ def test_search_discards_results_that_match_a_single_query_word():
     assert [row["url"] for row in selected] == ["https://example.com/a"]
     # A one-word query keeps every result that contains the word.
     assert len(web_tools._relevant_results("white", results)) == 2
+    # Short terms count: an unrelated result is dropped for "AI" and for "UK news".
+    short = [
+        {"title": "Garden furniture", "url": "https://example.com/garden", "snippet": "Chairs and tables"},
+        {"title": "What is AI", "url": "https://example.com/ai", "snippet": "An introduction"},
+        {"title": "UK news today", "url": "https://example.com/uk", "snippet": "Headlines"},
+    ]
+    assert [row["url"] for row in web_tools._relevant_results("AI", short)] == ["https://example.com/ai"]
+    assert [row["url"] for row in web_tools._relevant_results("UK news", short)] == ["https://example.com/uk"]
+    # "a" alone is not a term when the query has longer words, and a query without words matches nothing.
+    assert web_tools._relevant_results("a garden", short)[0]["url"] == "https://example.com/garden"
+    assert [row["url"] for row in web_tools._relevant_results("C", [{**short[0], "title": "C language"}])]
+    assert web_tools._relevant_results("?!", short) == []
 
 
 def test_search_rejects_empty_and_oversized_queries():
@@ -319,6 +349,13 @@ def test_search_falls_back_to_the_next_provider(site):
         assert result["results"][0]["title"] == "Sea kayak rental"
         with pytest.raises(RuntimeError, match="No search provider"):
             await web_tools.search_web("sea kayak rental", config, [broken, empty])
+        # A first provider with only an unrelated result does not end the search, also for a
+        # query of one short word.
+        unrelated = SearchProvider("Unrelated", site + "/unrelated?q={query}", ".hit", "a:has(h3)")
+        related = SearchProvider("Related", site + "/related?q={query}", ".hit", "a:has(h3)")
+        result = await web_tools.search_web("AI", config, [unrelated, related])
+        assert result["provider"] == "Related"
+        assert [row["url"] for row in result["results"]] == ["https://example.org/ai"]
 
     asyncio.run(run())
 

@@ -87,7 +87,8 @@ The `search` tool does not call a search API and needs no API key. It opens the 
 search engine in the headless browser and reads the results from the page. It tries the engines in
 `browser.search_providers` in order, Yahoo Search and then Bing by default, and returns the results of the
 first engine that has relevant ones. A result is relevant when its title or snippet contains at least two words
-of the query, which drops the filler entries that engines add to thin result pages.
+of the query, or the only word of a one-word query. This drops the filler entries that engines add to thin
+result pages.
 
 This approach has costs that you must weigh before you enable it.
 
