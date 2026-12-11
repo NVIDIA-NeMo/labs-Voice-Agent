@@ -91,11 +91,13 @@ the server stops. Each action has a 25-second limit, so raise `llm.function_call
 
 The following options tune the interactive browser.
 
-- `blocked_selectors` lists controls that the tool refuses to use, such as `"#pay"`. This is the only hard
-  limit on what the model can press on a page that it can open.
+- `blocked_selectors` lists controls that the tool refuses to act on, such as `"#pay"`. The tool checks the
+  element that an action targets and the ancestors of that element. It does not stop other ways to the same
+  outcome: with a blocked submit button, the model can still submit the form by pressing `Enter` in a field.
 - `settle_ms` is the pause after each action before the page is observed.
 - `concise_type_result` returns a short confirmation after `type` instead of a snapshot, which keeps long
-  form entries out of the context.
+  form entries out of the context. The confirmation reads the field back: when the page shortened or changed
+  the text, it reports `ok: false` with the value that the field holds.
 - `warm_start` and `start_url` launch the browser with the server and open a page, so the first action is
   fast.
 
@@ -187,7 +189,12 @@ Consider these limits before you rely on the tools.
   not reuse connections for unencrypted pages. HTTPS is not affected.
 - **Actions have effects.** The `interact` tool can submit forms on any page that it can open. The tool
   description tells the model not to buy, publish, or send without explicit authorization, but that is an
-  instruction, not a control. Use `blocked_selectors` and `allowed_origins` to set hard limits.
+  instruction, not a control.
+- **The options do not prevent transactions.** `blocked_selectors` blocks actions on the listed elements,
+  not the outcome that those elements lead to. `allowed_origins` adds private origins that the browser can
+  open; it does not restrict the browser to them, and every public website stays reachable. To prevent a
+  purchase or a submission, require authorization in the application that handles the transaction, for
+  example a confirmation that only the user can give.
 - **Partial page coverage.** A snapshot lists at most 35 elements, with the ones in view first. The tool does
   not act inside frames, upload files, drag, or hover.
 - **Weaker isolation in a visible browser.** The request checks cover the tabs that the tool uses. Other
