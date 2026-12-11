@@ -91,6 +91,14 @@ tts:
 # docs/build-voice-agents/tools/browser-tools.md.
 browser:
   enabled: false
-  tools: [read]  # `read`: return the text of one web page; `search`: return web search results
+  # `read`: return the text of one web page; `search`: return web search results;
+  # `interact`: a persistent browser that can click, type, and navigate
+  tools: [read]
   allowed_origins: []  # non-public origins the browser may open, e.g. ["http://localhost:3000"]
   # executable_path: /usr/bin/chromium  # use this browser instead of the one Playwright installs
+  # Options of the `interact` tool:
+  # blocked_selectors: ["#pay"]  # controls the model must not use
+  # settle_ms: 600  # wait after each action before the page is observed
+  # concise_type_result: false  # after typing, return a confirmation instead of a snapshot
+  # warm_start: false  # start the browser with the server instead of on first use
+  # start_url: ""  # page that a warm-started browser opens

@@ -211,6 +211,8 @@ def test_build_browser_tools_follows_the_config():
     assert build_browser_tools({"enabled": True, "tools": []}).tools == []
     both = build_browser_tools({"enabled": True, "tools": ["read", "search"]})
     assert [tool.__name__ for tool in both.tools] == ["tool_read_web_page", "tool_web_search"]
+    every = build_browser_tools({"enabled": True, "tools": ["interact", "search", "read"]})
+    assert [tool.__name__ for tool in every.tools] == ["tool_read_web_page", "tool_web_search", "tool_browser"]
     asyncio.run(built.reset())
     asyncio.run(built.close())
 

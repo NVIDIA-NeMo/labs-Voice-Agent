@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Optional browser tools: configuration, network boundaries, a page reader, and web search.
 
+The interactive browser is in ``browser_session.py`` and shares everything defined here.
+
 The tools drive Chromium through Playwright, which is an optional dependency (the ``browser``
 extra). Nothing here is specific to a website: the model receives page text and decides what to
 do with it. Every request a page makes is checked against the same rule as the address the
@@ -30,7 +32,8 @@ PAGE_TEXT_LIMIT = 12000
 # Tool groups that the ``tools`` option can enable.
 READ = "read"
 SEARCH = "search"
-AVAILABLE_TOOLS = (READ, SEARCH)
+INTERACT = "interact"
+AVAILABLE_TOOLS = (READ, SEARCH, INTERACT)
 DEFAULT_TOOLS = (READ,)
 
 SEARCH_RESULT_LIMIT = 6
@@ -68,7 +71,8 @@ class BrowserConfig:
     Attributes:
         enabled: Register browser tools with the LLM. Off by default.
         tools: Tool groups to register. ``read`` is a tool that returns the text of one page and
-            ``search`` is a tool that returns web search results.
+            ``search`` is a tool that returns web search results, and ``interact`` is a persistent
+            browser that can click, type, and navigate.
         search_providers: Search engines that ``search`` tries, in order, until one returns
             relevant results. Names are keys of ``SEARCH_PROVIDERS``.
         allowed_origins: Origins the browser may open although they are not public, for example
@@ -76,6 +80,16 @@ class BrowserConfig:
             must resolve to a public IP address.
         executable_path: Chromium or Chrome binary to launch instead of the one Playwright
             installs.
+        blocked_selectors: CSS selectors of controls that ``interact`` must not click, type
+            into, or otherwise act on, such as a payment button. Elements inside a match are
+            blocked too.
+        settle_ms: Milliseconds that ``interact`` waits after an action before it observes
+            the page, so that scripts can update it.
+        concise_type_result: After a ``type`` action, return a short confirmation instead of
+            a page snapshot. This saves context when the model fills long text fields.
+        warm_start: Start the interactive browser with the server and after each reset,
+            instead of on the first action.
+        start_url: Page that a warm-started browser opens.
     """
 
     enabled: bool = False
@@ -83,6 +97,11 @@ class BrowserConfig:
     search_providers: tuple[str, ...] = tuple(SEARCH_PROVIDERS)
     allowed_origins: tuple[str, ...] = ()
     executable_path: str = ""
+    blocked_selectors: tuple[str, ...] = ()
+    settle_ms: int = 600
+    concise_type_result: bool = False
+    warm_start: bool = False
+    start_url: str = ""
     _origins: frozenset = field(init=False, repr=False, compare=False, default=frozenset())
     _endpoints: frozenset = field(init=False, repr=False, compare=False, default=frozenset())
 
@@ -531,12 +550,22 @@ class BrowserTools:
 
     config: BrowserConfig
     tools: list = field(default_factory=list)
+    session: Any = None
+
+    async def start(self) -> None:
+        """Start the interactive browser now when ``warm_start`` is set."""
+        if self.session is not None and self.config.warm_start:
+            await self.session.warm()
 
     async def reset(self) -> None:
         """Discard browser state when the conversation is reset."""
+        if self.session is not None:
+            await self.session.reset()
 
     async def close(self) -> None:
         """Release the browser when the server shuts down."""
+        if self.session is not None:
+            await self.session.close()
 
 
 def build_browser_tools(options: Mapping[str, Any] | BrowserConfig | None, context=None) -> BrowserTools:
@@ -545,7 +574,8 @@ def build_browser_tools(options: Mapping[str, Any] | BrowserConfig | None, conte
     Args:
         options: A ``BrowserConfig`` or a mapping with its fields, such as the ``browser:`` block
             of a server config. ``None`` or ``enabled: false`` yields no tools.
-        context: The LLM context of the conversation. Unused by the ``read`` and ``search`` tools.
+        context: The LLM context of the conversation. The interactive browser shortens its
+            old observations in this context; without it, they are kept whole.
 
     Returns:
         A ``BrowserTools`` whose ``tools`` list can be passed to ``register_direct_tools_to_llm``.
@@ -558,5 +588,10 @@ def build_browser_tools(options: Mapping[str, Any] | BrowserConfig | None, conte
         built.tools.append(WebPageReader(config).tool_read_web_page)
     if SEARCH in config.tools:
         built.tools.append(WebSearcher(config).tool_web_search)
+    if INTERACT in config.tools:
+        from nemo_voice_agent.utils.tool_calling.browser_session import BrowserSession
+
+        built.session = BrowserSession(config, context)
+        built.tools.append(built.session.tool_browser)
     logger.info(f"Browser tools enabled: {[tool.__name__ for tool in built.tools]}")
     return built

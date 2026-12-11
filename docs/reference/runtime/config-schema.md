@@ -330,10 +330,15 @@ limitations, refer to [Browser Tools](../../build-voice-agents/tools/browser-too
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | bool | `false` | Register the browser tools |
-| `tools` | list | `[read]` | Tool groups to register; `read` returns the text of one web page and `search` returns web search results |
+| `tools` | list | `[read]` | Tool groups to register; `read` returns the text of one web page, `search` returns web search results, and `interact` is a persistent browser that can click, type, and navigate |
 | `search_providers` | list | `[yahoo, bing]` | Search engines that `search` tries, in order |
 | `allowed_origins` | list | `[]` | Origins that the browser can open although they are not public, such as `http://localhost:3000` |
 | `executable_path` | string | `""` | Chromium or Chrome binary to launch instead of the Playwright build |
+| `blocked_selectors` | list | `[]` | CSS selectors of controls that `interact` refuses to act on |
+| `settle_ms` | int | `600` | Milliseconds that `interact` waits after an action before it observes the page |
+| `concise_type_result` | bool | `false` | After a `type` action, return a short confirmation instead of a page snapshot |
+| `warm_start` | bool | `false` | Start the interactive browser with the server and after each reset |
+| `start_url` | string | `""` | Page that a warm-started browser opens |
 
 ## Related
 

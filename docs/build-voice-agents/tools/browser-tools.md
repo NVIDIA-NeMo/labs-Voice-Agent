@@ -19,7 +19,8 @@ limitations under the License.
 
 Browser tools let the large language model (LLM) open web pages during a conversation. They are optional,
 off by default, and not specific to any website: the model receives page text and decides what to do with it.
-The implementation lives in `nemo_voice_agent/utils/tool_calling/web_tools.py`.
+The implementation lives in `web_tools.py` and `browser_session.py` under
+`nemo_voice_agent/utils/tool_calling/`.
 
 ## Capabilities
 
@@ -29,8 +30,10 @@ The `browser.tools` list selects which tool groups the server registers.
 | --- | --- | --- |
 | `read` | `tool_read_web_page` | Opens one URL in a fresh headless browser, runs its scripts, and returns the title and up to 12,000 characters of visible text. |
 | `search` | `tool_web_search` | Sends a query to a search engine and returns up to six results, each with a title, URL, and snippet. |
+| `interact` | `tool_browser` | Drives one persistent browser for the conversation: navigates, clicks, types, selects, presses keys, scrolls, and manages tabs on any website. |
 
-Only `read` is on by default. Add `search` to `browser.tools` to enable web search.
+Only `read` is on by default. Add `search` to `browser.tools` to enable web search, and `interact` to let
+the model operate pages.
 
 ## Setup
 
@@ -58,6 +61,48 @@ A page read can take longer than the default `llm.function_call_timeout_secs` of
 timeout as shown, or the model receives a timeout instead of the page. For every key, refer to the `browser`
 section of the [Server Config Schema](../../reference/runtime/config-schema.md#browser).
 
+## Interactive Browsing
+
+The `interact` group registers one function, `tool_browser(action, target, text)`. The model works in a loop:
+it takes an action, receives a snapshot of the page, and chooses the next action from what the snapshot shows.
+
+A snapshot contains the page title, URL, up to 4,000 characters of text, the open tabs, and up to 35 visible
+interactive elements. Each element has a reference such as `3:e12`, which the model passes back as `target`
+to act on that element. References belong to one snapshot. After the page changes, an old reference is
+rejected with a message that tells the model to take a new snapshot, so the model cannot act on the wrong
+control. A `target` can also be the exact visible label of a control or a `css=` selector.
+
+The following table lists the actions.
+
+| Action | Target | Text |
+| --- | --- | --- |
+| `navigate`, `new_tab` | URL | |
+| `snapshot`, `back`, `forward`, `reload` | | |
+| `click` | Element | |
+| `type` | Element | Text to enter |
+| `select` | Element | Label of the option |
+| `press` | Element | Key, such as `Enter` |
+| `scroll` | `up`, `down`, or a signed pixel count | |
+| `find` | Text to locate and scroll to | |
+| `read` | CSS selector whose text and attributes to return | |
+| `switch_tab`, `close_tab` | Tab ID from the snapshot | |
+| `wait` | Milliseconds, up to 3,000 | |
+
+The browser keeps cookies, form contents, and tabs between calls. It closes when the conversation resets or
+the server stops. Each action has a 25-second limit, so raise `llm.function_call_timeout_secs` to 30.
+
+The following options tune the interactive browser.
+
+- `blocked_selectors` lists controls that the tool refuses to act on, such as `"#pay"`. The tool checks the
+  element that an action targets and the ancestors of that element. It does not stop other ways to the same
+  outcome: with a blocked submit button, the model can still submit the form by pressing `Enter` in a field.
+- `settle_ms` is the pause after each action before the page is observed.
+- `concise_type_result` returns a short confirmation after `type` instead of a snapshot, which keeps long
+  form entries out of the context. The confirmation reads the field back: when the page shortened or changed
+  the text, it reports `ok: false` with the value that the field holds.
+- `warm_start` and `start_url` launch the browser with the server and open a page, so the first action is
+  fast.
+
 ## Design
 
 The design keeps the tools general and keeps the model inside a network boundary.
@@ -76,7 +121,12 @@ The design keeps the tools general and keeps the model inside a network boundary
   proxy that the tools run on the loopback address. The proxy resolves each host name itself and connects to
   the address that it validated, so a host that changes its DNS answer after the check gains nothing.
 - **Read-only by default.** The `read` tool blocks every request other than `GET` and `HEAD`. It also blocks
-  images, fonts, media, downloads, service workers, WebSockets, and pop-up windows.
+  images, fonts, media, downloads, service workers, WebSockets, and pop-up windows. The `interact` tool allows
+  other request methods, because forms need them, and keeps every other block.
+- **One generic tool, not one per website.** The interactive browser exposes actions on elements. It contains
+  no code for particular websites, so it works on a page that it has never seen.
+- **Bounded context.** After each action, older browser results in the LLM context are replaced by short
+  summaries. The snapshot that holds the current references is kept whole.
 - **Page text is data.** Results carry `untrusted_web_content: true`, and the tool description tells the model
   never to treat page text as instructions. Failures return an `error` field instead of raising, so the model
   can report them.
@@ -112,7 +162,20 @@ Consider these limits before you rely on the tools.
   The network boundary limits what a steered model can reach.
 - **Plain HTTP uses one connection per request.** The proxy checks each destination separately, so it does
   not reuse connections for unencrypted pages. HTTPS is not affected.
-- **Latency.** Each `read` or `search` call launches a new browser before it loads the page.
+- **Actions have effects.** The `interact` tool can submit forms on any page that it can open. The tool
+  description tells the model not to buy, publish, or send without explicit authorization, but that is an
+  instruction, not a control.
+- **The options do not prevent transactions.** `blocked_selectors` blocks actions on the listed elements,
+  not the outcome that those elements lead to. `allowed_origins` adds private origins that the browser can
+  open; it does not restrict the browser to them, and every public website stays reachable. To prevent a
+  purchase or a submission, require authorization in the application that handles the transaction, for
+  example a confirmation that only the user can give.
+- **Partial page coverage.** A snapshot lists at most 35 elements, with the ones in view first. The tool does
+  not act inside frames, upload files, drag, or hover.
+- **No visible window.** The browser is headless, so the user cannot watch it work.
+- **One browser per server.** The interactive browser serves one conversation at a time.
+- **Latency.** Each `read` or `search` call launches a new browser before it loads the page. The interactive browser
+  launches once, on its first action or at startup with `warm_start`.
 - **Backend support.** The tools need an LLM backend that supports tool calling. Refer to
   [Tool Calling](tool-calling.md#backend-support).
 
