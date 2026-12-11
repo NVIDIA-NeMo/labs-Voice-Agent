@@ -459,15 +459,29 @@ class BrowserSession:
                         # A snapshot truncates long field values, which can read as a failed
                         # edit. Confirm the edit itself; refs from the last snapshot stay valid.
                         value = await element.evaluate("el => 'value' in el ? el.value : el.textContent")
-                        return {
-                            "ok": True,
+                        confirmation = {
+                            "ok": value == text,
                             "action": "type",
                             "target": target,
                             "field_now_contains_exactly_the_text": value == text,
                             "characters": len(value),
                             "url": page.url,
-                            "note": "The field was updated. Do not type it again.",
                         }
+                        if value == text:
+                            confirmation["note"] = "The field was updated. Do not type it again."
+                        else:
+                            # A field can shorten or reformat what is typed into it, for example
+                            # with a length limit. Saying that the edit worked would let the
+                            # model go on with a value that the user never asked for.
+                            secret = await element.evaluate("el => el.type === 'password'")
+                            confirmation["characters_requested"] = len(text)
+                            confirmation["field_value"] = "[redacted]" if secret else value[:150]
+                            confirmation["note"] = (
+                                "The field does not contain the requested text; the page changed or "
+                                "shortened it. Do not continue as if the text was entered. Tell the "
+                                "user, or type a value that the field accepts."
+                            )
+                        return confirmation
                 finally:
                     await element.dispose()
                 with suppress(Exception):
@@ -527,7 +541,9 @@ class BrowserSession:
         """
         if self._context is None:
             return
-        messages = self._context.get_messages()
+        # A context can also hold provider-specific messages, which are not mappings. The
+        # tools never write those, so they are left alone.
+        messages = [message for message in self._context.get_messages() if isinstance(message, dict)]
         web_ids = {
             call.get("id")
             for message in messages
@@ -605,5 +621,10 @@ class BrowserSession:
                 "error": f"Browser action failed: {type(exc).__name__}: {str(exc)[:250]}",
                 "recovery": "Take a snapshot to inspect the current state; do not invent an action result.",
             }
-        self._compact_history(result)
+        # The action has already happened. Whatever goes wrong while tidying the context, the
+        # model must still learn its result, or it may repeat an action that took effect.
+        try:
+            self._compact_history(result)
+        except Exception as exc:
+            logger.warning(f"Browser history was not compacted: {type(exc).__name__}: {exc}")
         await params.result_callback(result)
