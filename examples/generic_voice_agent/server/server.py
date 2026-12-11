@@ -58,6 +58,7 @@ from nemo_voice_agent.utils import ConfigManager, setup_logging
 from nemo_voice_agent.utils.misc import redact_secrets
 from nemo_voice_agent.utils.tool_calling.basic_tools import tool_get_city_weather
 from nemo_voice_agent.utils.tool_calling.mixins import register_direct_tools_to_llm
+from nemo_voice_agent.utils.tool_calling.web_tools import build_browser_tools
 
 
 load_dotenv(override=True)
@@ -137,11 +138,27 @@ async def run_bot_websocket(host: str, port: int):
 
     resettable = [stt, tts, turn_taking, diar, user_audio_buffer]
 
+    # Optional ``browser:`` block. It yields no tools unless ``browser.enabled`` is true.
+    browser_options = server_config.get("browser")
+    browser_tools = build_browser_tools(
+        OmegaConf.to_container(browser_options, resolve=True) if browser_options is not None else None,
+        context=context,
+    )
     if server_config.llm.get("enable_tool_calling", False):
         logger.info("Tool calling enabled; registering initial tools...")
-        register_direct_tools_to_llm(llm=llm, context=context, tool_mixins=[tts], tools=[tool_get_city_weather])
+        register_direct_tools_to_llm(
+            llm=llm,
+            context=context,
+            tool_mixins=[tts],
+            tools=[tool_get_city_weather, *browser_tools.tools],
+        )
+        resettable.append(browser_tools)
     else:
         logger.info("Tool calling disabled; skipping initial tool registration.")
+        if browser_tools.tools:
+            logger.warning(
+                "browser.enabled is true but llm.enable_tool_calling is false; browser tools are not registered."
+            )
 
     task_ref = TaskRef()
     register_client_message_handlers(
@@ -170,16 +187,19 @@ async def run_bot_websocket(host: str, port: int):
 
     setup_logging()
 
-    await run_bot_websocket_server(
-        task=task,
-        ws_transport=ws_transport,
-        rtvi=rtvi,
-        task_ref=task_ref,
-        audio_logger=audio_logger,
-        talk_first=True,
-        initial_frame_factory=LLMRunFrame,
-        on_disconnect_reset_services=None,
-    )
+    try:
+        await run_bot_websocket_server(
+            task=task,
+            ws_transport=ws_transport,
+            rtvi=rtvi,
+            task_ref=task_ref,
+            audio_logger=audio_logger,
+            talk_first=True,
+            initial_frame_factory=LLMRunFrame,
+            on_disconnect_reset_services=None,
+        )
+    finally:
+        await browser_tools.close()
 
 
 app = create_fastapi_app(WEBSOCKET_PORT, SERVER_PUBLIC_HOST, WEBSOCKET_SCHEME)

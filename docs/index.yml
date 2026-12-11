@@ -94,6 +94,8 @@ navigation:
             path: build-voice-agents/tools/tool-calling.md
           - page: Writing Your Own Tools
             path: build-voice-agents/tools/custom-tools.md
+          - page: Browser Tools
+            path: build-voice-agents/tools/browser-tools.md
       - section: Extend
         contents:
           - page: Overview

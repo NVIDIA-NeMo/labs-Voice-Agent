@@ -79,6 +79,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Browser tools (nemo_voice_agent/utils/tool_calling/web_tools.py). Chromium itself is installed
+# separately with `python -m playwright install chromium`.
+browser = ["playwright>=1.58,<2"]
 # Dev tools: linters, formatters, test runners
 dev = [
     "pytest>=8",

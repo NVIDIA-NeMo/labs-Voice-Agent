@@ -84,7 +84,8 @@
           "title": "Tools",
           "pages": [
             { "title": "Tool Calling", "path": "build-voice-agents/tools/tool-calling.md" },
-            { "title": "Writing Your Own Tools", "path": "build-voice-agents/tools/custom-tools.md" }
+            { "title": "Writing Your Own Tools", "path": "build-voice-agents/tools/custom-tools.md" },
+            { "title": "Browser Tools", "path": "build-voice-agents/tools/browser-tools.md" }
           ]
         },
         {
