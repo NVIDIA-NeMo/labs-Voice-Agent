@@ -23,6 +23,7 @@ FORM = """<title>Form</title>
   <label>Search<input name="q"></label><button>Go</button></form>
 <label>Size<select><option>Small</option><option>Medium</option></select></label>
 <input type="password" value="do-not-expose"><p id="out"></p>
+<label>Code<input name="code" maxlength="3"></label>
 <button id="pay" onclick="document.getElementById('out').innerText='Paid'">Pay now</button>"""
 
 PAGES = {
@@ -174,8 +175,15 @@ def test_blocked_selectors_concise_typing_and_restart(site):
                 await browser.perform("click", "Pay now")
             assert await browser._page.locator("#out").inner_text() == ""
             result = await browser.perform("type", "Search", "kayak")
-            assert result["field_now_contains_exactly_the_text"] and result["characters"] == 5
-            assert "elements" not in result
+            assert result["ok"] and result["field_now_contains_exactly_the_text"] and result["characters"] == 5
+            assert "elements" not in result and "Do not type it again" in result["note"]
+            # A field that shortens the text is reported as a failed edit, with what it holds.
+            result = await browser.perform("type", "Code", "ABCDEF")
+            assert result["ok"] is False and result["field_now_contains_exactly_the_text"] is False
+            assert result["field_value"] == "ABC" and result["characters"] == 3
+            assert result["characters_requested"] == 6
+            assert "does not contain the requested text" in result["note"]
+            assert "Do not type it again" not in result["note"]
             # A page that was closed behind the session's back is replaced on the next action.
             await browser._page.close()
             assert (await browser.perform("navigate", f"{site}/second"))["title"] == "Second"
@@ -401,3 +409,46 @@ def test_history_compaction_drops_excerpts_of_old_observations():
     before = messages[23]["content"]
     browser._compact_history({"elements": []})
     assert messages[23]["content"] == before
+
+
+def test_the_result_is_delivered_once_with_provider_specific_messages_in_the_context(monkeypatch):
+    """A real Pipecat context can hold messages that are not mappings."""
+    from pipecat.processors.aggregators.llm_context import LLMContext, LLMSpecificMessage
+
+    old = {"url": "https://example.com", "title": "Old", "text": "old page", "elements": [{"ref": "1:e0"}]}
+    context = LLMContext(
+        messages=[
+            {"role": "user", "content": "open the page"},
+            {"role": "assistant", "tool_calls": [{"id": "b1", "function": {"name": "tool_browser"}}]},
+            {"role": "tool", "tool_call_id": "b1", "content": json.dumps(old)},
+        ]
+    )
+    specific = LLMSpecificMessage(llm="provider", message={"thought_signature": "opaque"})
+    context.add_message(specific)
+
+    async def run():
+        browser = BrowserSession(context=context)
+        browser._generation = 2
+        result = {"title": "New", "elements": [{"ref": "2:e0"}]}
+        monkeypatch.setattr(browser, "perform", AsyncMock(return_value=result))
+        callback = AsyncMock()
+        await browser.tool_browser(SimpleNamespace(result_callback=callback), "snapshot")
+        callback.assert_awaited_once_with(result)
+
+    asyncio.run(run())
+    messages = context.get_messages()
+    # The old observation was shortened, and the provider-specific message was not touched.
+    assert json.loads(messages[2]["content"])["browser_observation_compacted"]
+    assert messages[3] is specific and specific.message == {"thought_signature": "opaque"}
+
+
+def test_the_result_is_delivered_once_when_compaction_fails(monkeypatch):
+    async def run():
+        browser = BrowserSession(context=SimpleNamespace(get_messages=lambda: 1 / 0))
+        result = {"title": "Submitted"}
+        monkeypatch.setattr(browser, "perform", AsyncMock(return_value=result))
+        callback = AsyncMock()
+        await browser.tool_browser(SimpleNamespace(result_callback=callback), "click", "1:e0")
+        callback.assert_awaited_once_with(result)
+
+    asyncio.run(run())
