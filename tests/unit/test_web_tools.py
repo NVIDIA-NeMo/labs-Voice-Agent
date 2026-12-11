@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Configuration, network boundaries, and the read-only page tool of the browser tools."""
+"""Configuration, network boundaries, the page reader, and web search of the browser tools."""
 
 import asyncio
+import base64
 import functools
 import http.server
 import threading
@@ -13,13 +14,37 @@ import pytest
 from pipecat.adapters.schemas.direct_function import DirectFunctionWrapper
 
 from nemo_voice_agent.utils.tool_calling import web_tools
-from nemo_voice_agent.utils.tool_calling.web_tools import BrowserConfig, GuardProxy, WebPageReader, build_browser_tools
+from nemo_voice_agent.utils.tool_calling.web_tools import (
+    BrowserConfig,
+    GuardProxy,
+    SearchProvider,
+    WebPageReader,
+    WebSearcher,
+    build_browser_tools,
+)
 
 
 PAGES = {
     "/": "<title>Home</title><h1>Fixture home</h1><a href='/next'>Next page</a>",
     "/next": "<title>Next</title><p>Second page</p><script>document.body.append('rendered by script')</script>",
     "/missing": None,
+    "/results": (
+        "<title>Results</title>"
+        "<div class='hit'><a href='https://example.com/kayak'><h3>Sea kayak rental</h3></a>"
+        "<p>Rent a sea kayak by the hour.</p></div>"
+        "<div class='hit'><a href='https://example.org/sea'><h3>Sea level</h3></a><p>Tides and currents.</p></div>"
+        "<div class='hit'><a href='javascript:void(0)'><h3>Sea kayak rental advert</h3></a></div>"
+    ),
+    "/empty": "<title>Results</title><p>No results.</p>",
+    "/unrelated": (
+        "<title>Results</title>"
+        "<div class='hit'><a href='https://example.com/garden'><h3>Garden furniture</h3></a>"
+        "<p>Chairs and tables for the patio.</p></div>"
+    ),
+    "/related": (
+        "<title>Results</title>"
+        "<div class='hit'><a href='https://example.org/ai'><h3>What is AI</h3></a><p>An introduction.</p></div>"
+    ),
 }
 
 
@@ -184,6 +209,10 @@ def test_build_browser_tools_follows_the_config():
     built = build_browser_tools({"enabled": True})
     assert [tool.__name__ for tool in built.tools] == ["tool_read_web_page"]
     assert build_browser_tools({"enabled": True, "tools": []}).tools == []
+    both = build_browser_tools({"enabled": True, "tools": ["read", "search"]})
+    assert [tool.__name__ for tool in both.tools] == ["tool_read_web_page", "tool_web_search"]
+    every = build_browser_tools({"enabled": True, "tools": ["interact", "search", "read"]})
+    assert [tool.__name__ for tool in every.tools] == ["tool_read_web_page", "tool_web_search", "tool_browser"]
     asyncio.run(built.reset())
     asyncio.run(built.close())
 
@@ -219,6 +248,116 @@ def test_read_web_page_renders_scripts_and_reports_http_errors(site):
         # The same local site is out of reach when its origin is not allowed.
         with pytest.raises(ValueError):
             await web_tools.read_web_page(f"{site}/", BrowserConfig(enabled=True))
+
+    asyncio.run(run())
+
+
+def test_search_providers_are_validated():
+    assert BrowserConfig().search_providers == ("yahoo", "bing")
+    assert BrowserConfig.from_mapping({"search_providers": ["bing"]}).search_providers == ("bing",)
+    with pytest.raises(ValueError, match="Unknown search providers"):
+        BrowserConfig(search_providers=("altavista",))
+
+
+def test_search_result_links_lose_their_redirect_wrapper():
+    target = "https://example.com/product?id=1"
+    yahoo = "https://r.search.yahoo.com/test/RU=https%3A%2F%2Fexample.com%2Fproduct%3Fid%3D1/RK=2/RS=abc"
+    assert web_tools._source_url(yahoo) == target
+    encoded = base64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
+    assert web_tools._source_url(f"https://www.bing.com/ck/a?u=a1{encoded}&ntb=1") == target
+    # A wrapper that cannot be decoded has no usable address, so the result is dropped.
+    assert web_tools._source_url("https://www.bing.com/ck/a?u=a1%%%") == ""
+    assert web_tools._source_url(target) == target
+    assert web_tools._source_url("javascript:void(0)") == ""
+    # An ordinary page keeps its address, even on a look-alike host with a look-alike query.
+    for article in (
+        f"https://www.climbing.com/skills/article?u=a1{encoded}",
+        f"https://notbing.com/ck/a?u=a1{encoded}",
+        f"https://www.bing.com/news/story?u=a1{encoded}",
+        "https://myyahoo.com/blog/RU=https%3A%2F%2Fexample.org/RK=2/RS=abc",
+        "https://news.yahoo.com/story?next=/RU=https%3A%2F%2Fexample.org/RK=2/",
+    ):
+        assert web_tools._source_url(article) == article
+
+
+def test_search_discards_results_that_match_a_single_query_word():
+    results = [
+        {"title": "White running shorts", "url": "https://example.com/a", "snippet": "Medium, in stock"},
+        {"title": "White paint", "url": "https://example.com/b", "snippet": "For walls"},
+        {"title": "White running shorts", "url": "ftp://example.com/c", "snippet": "Medium"},
+    ]
+    selected = web_tools._relevant_results("white shorts medium", results)
+    assert [row["url"] for row in selected] == ["https://example.com/a"]
+    # A one-word query keeps every result that contains the word.
+    assert len(web_tools._relevant_results("white", results)) == 2
+    # Short terms count: an unrelated result is dropped for "AI" and for "UK news".
+    short = [
+        {"title": "Garden furniture", "url": "https://example.com/garden", "snippet": "Chairs and tables"},
+        {"title": "What is AI", "url": "https://example.com/ai", "snippet": "An introduction"},
+        {"title": "UK news today", "url": "https://example.com/uk", "snippet": "Headlines"},
+    ]
+    assert [row["url"] for row in web_tools._relevant_results("AI", short)] == ["https://example.com/ai"]
+    assert [row["url"] for row in web_tools._relevant_results("UK news", short)] == ["https://example.com/uk"]
+    # "a" alone is not a term when the query has longer words, and a query without words matches nothing.
+    assert web_tools._relevant_results("a garden", short)[0]["url"] == "https://example.com/garden"
+    assert [row["url"] for row in web_tools._relevant_results("C", [{**short[0], "title": "C language"}])]
+    assert web_tools._relevant_results("?!", short) == []
+
+
+def test_search_rejects_empty_and_oversized_queries():
+    async def run():
+        for query in ("  ", "x" * 501):
+            with pytest.raises(ValueError, match="between 1 and 500"):
+                await web_tools.search_web(query, BrowserConfig())
+
+    asyncio.run(run())
+
+
+def test_search_tool_registers_and_delivers_one_result(monkeypatch):
+    async def run():
+        searcher = WebSearcher()
+        DirectFunctionWrapper(searcher.tool_web_search)
+        callback = AsyncMock()
+
+        async def success(query, config):
+            return {"query": query, "results": []}
+
+        monkeypatch.setattr(web_tools, "search_web", success)
+        await searcher.tool_web_search(SimpleNamespace(result_callback=callback), "sea kayak")
+        callback.assert_awaited_once_with({"query": "sea kayak", "results": []})
+
+        async def failure(query, config):
+            raise RuntimeError("No search provider returned relevant results")
+
+        callback.reset_mock()
+        monkeypatch.setattr(web_tools, "search_web", failure)
+        await searcher.tool_web_search(SimpleNamespace(result_callback=callback), "sea kayak")
+        callback.assert_awaited_once()
+        assert "No search provider" in callback.call_args.args[0]["error"]
+
+    asyncio.run(run())
+
+
+@needs_chromium
+def test_search_falls_back_to_the_next_provider(site):
+    async def run():
+        config = BrowserConfig(enabled=True, allowed_origins=(site,))
+        broken = SearchProvider("Broken", site + "/missing?q={query}", ".hit", "a")
+        empty = SearchProvider("Empty", site + "/empty?q={query}", ".hit", "a")
+        working = SearchProvider("Fixture", site + "/results?q={query}", ".hit", "a:has(h3)")
+        result = await web_tools.search_web("sea kayak rental", config, [broken, working])
+        assert result["provider"] == "Fixture" and result["untrusted_web_content"]
+        assert [row["url"] for row in result["results"]] == ["https://example.com/kayak"]
+        assert result["results"][0]["title"] == "Sea kayak rental"
+        with pytest.raises(RuntimeError, match="No search provider"):
+            await web_tools.search_web("sea kayak rental", config, [broken, empty])
+        # A first provider with only an unrelated result does not end the search, also for a
+        # query of one short word.
+        unrelated = SearchProvider("Unrelated", site + "/unrelated?q={query}", ".hit", "a:has(h3)")
+        related = SearchProvider("Related", site + "/related?q={query}", ".hit", "a:has(h3)")
+        result = await web_tools.search_web("AI", config, [unrelated, related])
+        assert result["provider"] == "Related"
+        assert [row["url"] for row in result["results"]] == ["https://example.org/ai"]
 
     asyncio.run(run())
 
