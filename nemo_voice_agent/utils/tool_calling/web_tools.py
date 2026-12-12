@@ -93,8 +93,8 @@ class BrowserConfig:
         cdp_url: Address of a running Chrome with remote debugging enabled, such as
             ``http://127.0.0.1:9222``. ``interact`` then works in that visible browser, and
             falls back to headless Chromium while it cannot be reached.
-        highlight: Outline the element that ``interact`` is about to use and type visibly,
-            for people who watch the browser.
+        highlight: Outline the element that ``interact`` is about to use, for people who
+            watch the browser.
         fast_actions: Resolve ``css=`` targets and click with one round trip to the browser
             instead of several. Use this when the browser is on another machine. Clicks are
             then synthetic events, without the checks of a real pointer click.

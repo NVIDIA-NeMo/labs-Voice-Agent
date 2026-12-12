@@ -27,10 +27,16 @@ FORM = """<title>Form</title>
 <label>Code<input name="code" maxlength="3"></label>
 <button id="pay" onclick="document.getElementById('out').innerText='Paid'">Pay now</button>"""
 
+# A form that moves the focus to its second field as soon as the first one receives input.
+FOCUS = """<title>Focus</title>
+<label>Code<input name="code" oninput="document.querySelector('[name=notes]').focus()"></label>
+<label>Notes<input name="notes"></label>"""
+
 PAGES = {
     "/": "<title>Home</title><h1>Fixture home</h1><a href='/form'>Open form</a>"
     "<a href='/second' target='_blank'>New window</a><div style='height:3000px'></div><p>Footer note</p>",
     "/form": FORM,
+    "/focus": FOCUS,
     "/second": "<title>Second</title><p>Second page</p>",
 }
 
@@ -223,6 +229,23 @@ def test_warm_start_opens_the_start_url_and_reset_clears_state(site):
 
 
 @needs_chromium
+@pytest.mark.parametrize("highlight", [True, False])
+def test_typing_stays_in_the_chosen_field_when_the_page_moves_the_focus(site, highlight):
+    async def run():
+        browser = BrowserSession(_config(site, highlight=highlight))
+        try:
+            await browser.perform("navigate", f"{site}/focus")
+            await browser.perform("type", "Code", "ABCDEF")
+            assert await browser._page.locator("input[name=code]").input_value() == "ABCDEF"
+            assert await browser._page.locator("input[name=notes]").input_value() == ""
+            assert await browser._page.evaluate("document.activeElement.name") == "notes"
+        finally:
+            await browser.close()
+
+    asyncio.run(run())
+
+
+@needs_chromium
 def test_highlight_and_fast_actions_in_the_headless_browser(site):
     async def run():
         browser = BrowserSession(_config(site, highlight=True, fast_actions=True))
@@ -230,7 +253,7 @@ def test_highlight_and_fast_actions_in_the_headless_browser(site):
             snapshot = await browser.perform("navigate", f"{site}/form")
             await browser.perform("type", "css=input[name=q]", "typed visibly")
             assert await browser._page.locator("[data-browser-tool-highlight]").count() == 1
-            # Visible typing is ordinary input: a field with a length limit keeps its limit.
+            # With highlighting, a field with a length limit keeps its limit.
             await browser.perform("type", "Code", "ABCDEF")
             assert await browser._page.locator("input[name=code]").input_value() == "ABC"
             await browser.perform("type", "Code", "Z")
