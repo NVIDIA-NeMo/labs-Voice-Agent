@@ -164,6 +164,46 @@ Two options help in this setup.
 > sessions, to anyone who can connect to it. Bind it to the loopback address, reach it through an
 > authenticated tunnel, and use a separate browser profile.
 
+## Prompting Notes
+
+The tool description already tells the model how to use the browser, but a small model follows a short,
+explicit system prompt more reliably. `examples/generic_voice_agent/server/example_prompts/browser_assistant.txt`
+is a starting point. To try it, start the server from `examples/generic_voice_agent/server/` with the
+following settings.
+
+```yaml
+llm:
+  enable_tool_calling: true
+  function_call_timeout_secs: 30.0
+  system_prompt: example_prompts/browser_assistant.txt
+
+browser:
+  enabled: true
+  tools: [interact]
+  concise_type_result: true
+  warm_start: true
+```
+
+The following practices make a small model more dependable with the browser.
+
+- **Register only the groups you need.** Each extra tool is another way to choose wrong. A model that has
+  `interact` rarely needs `read`.
+- **Ask for action, not narration.** Models tend to say that they will open a page without emitting the
+  call. Tell the model to call the tool right away and to keep going until the task is done.
+- **Point the model at the latest result.** Tell it to use references from the most recent snapshot and to
+  take a new snapshot when a reference is rejected.
+- **Set `concise_type_result`.** A snapshot truncates long field values, which a model can misread as a
+  failed edit and type again. The short confirmation prevents the repeat.
+- **Keep speech and page text apart.** Tell the model to summarize in a sentence or two and never to read
+  out URLs, references, or long passages.
+- **Require confirmation in words, and enforce it in configuration.** Tell the model to ask before it buys,
+  sends, publishes, or submits, and put the controls that it must never use in `blocked_selectors`.
+- **Give the tool time.** Keep `llm.function_call_timeout_secs` at 30 or more, and use `warm_start` so the
+  first action does not wait for the browser to launch.
+
+For how tool availability changes model behavior in general, refer to
+[Tool Calling](tool-calling.md#prompting-notes).
+
 ## Design
 
 The design keeps the tools general and keeps the model inside a network boundary.
