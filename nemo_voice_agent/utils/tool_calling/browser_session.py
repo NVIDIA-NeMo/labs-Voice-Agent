@@ -135,35 +135,6 @@ HIGHLIGHT_JS = r"""(el, label) => new Promise(done => {
   }, 260);
 })"""
 
-# Type visibly in one round trip: the text appears a few characters per frame. The text goes
-# through the browser's own editing commands, as typed text does, so the field keeps its
-# constraints such as ``maxlength``. Resolves to false when the browser refuses the edit; the
-# caller then fills the field the ordinary way.
-TYPE_JS = r"""(el, text) => new Promise(done => {
-  if (!(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) || el.readOnly || el.disabled) {
-    done(false);
-    return;
-  }
-  try {
-    el.focus();
-    el.select();
-    if (el.value !== '' && !document.execCommand('delete')) { done(false); return; }
-  } catch (error) {
-    done(false);
-    return;
-  }
-  const step = Math.max(2, Math.ceil(text.length / 45));
-  let shown = 0;
-  const tick = () => {
-    const chunk = text.slice(shown, shown + step);
-    shown += chunk.length;
-    if (chunk && !document.execCommand('insertText', false, chunk)) { done(false); return; }
-    if (shown < text.length) setTimeout(tick, 14);
-    else { el.dispatchEvent(new Event('change', {bubbles: true})); done(true); }
-  };
-  tick();
-})"""
-
 # Used with ``fast_actions``: the only visible match of a CSS selector, or why there is none.
 PICK_JS = r"""selector => {
   const visible = [...document.querySelectorAll(selector)].filter(el => {
@@ -420,12 +391,9 @@ class BrowserSession:
             else:
                 await element.click()
         elif action == "type":
-            typed = False
-            if self.config.highlight:
-                with suppress(Exception):
-                    typed = await element.evaluate(TYPE_JS, text)
-            if not typed:
-                await element.fill(text)
+            # One edit of this element, with or without the highlight: text that is entered in
+            # steps follows the focus, and a page can move the focus on the first input event.
+            await element.fill(text)
         elif action == "select":
             await element.select_option(label=text)
         else:

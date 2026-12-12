@@ -153,9 +153,9 @@ ssh -N -R 9222:127.0.0.1:9222 <server-host>
 
 Two options help in this setup.
 
-- `highlight` draws a ring around the element that the tool is about to use and types text visibly. The text
-  is entered through the browser's own editing commands, so a field keeps its constraints, such as a length
-  limit.
+- `highlight` draws a ring around the element that the tool is about to use. The action itself is the same as
+  without the option: text is filled into the chosen field in one edit, so the field keeps its constraints,
+  such as a length limit, and the text stays in that field when the page moves the focus.
 - `fast_actions` resolves `css=` targets and clicks with one round trip to the browser instead of several,
   which matters when each round trip crosses a network. The click is then a sequence of synthetic events, and
   it skips the checks that a real pointer click makes, such as whether another element covers the target.
