@@ -13,6 +13,7 @@ import json
 import re
 from contextlib import suppress
 from datetime import datetime, timezone
+from urllib.request import ProxyHandler, build_opener
 
 from loguru import logger
 from pipecat.services.llm_service import FunctionCallParams
@@ -112,15 +113,65 @@ READ_JS = r"""els => els.slice(0, 12).map(el => ({
     a => [a.name, (el.type === 'password' && a.name === 'value') ? '[redacted]' : a.value.slice(0, 250)]),
 }))"""
 
+# Shown when ``highlight`` is set: a ring around the element that the tool is about to use.
+HIGHLIGHT_JS = r"""(el, label) => new Promise(done => {
+  el.scrollIntoView({block: 'center', behavior: 'smooth'});
+  setTimeout(() => {
+    const r = el.getBoundingClientRect();
+    const ring = document.createElement('div');
+    ring.setAttribute('data-browser-tool-highlight', '');
+    ring.style.cssText = 'position:absolute;z-index:2147483647;pointer-events:none;' +
+      `left:${r.left + scrollX - 6}px;top:${r.top + scrollY - 6}px;` +
+      `width:${r.width + 12}px;height:${r.height + 12}px;border:3px solid #76B900;border-radius:10px;` +
+      'box-shadow:0 0 0 6px rgba(118,185,0,.22),0 0 28px rgba(118,185,0,.55);transition:opacity .5s ease;';
+    const tag = document.createElement('div');
+    tag.textContent = label;
+    tag.style.cssText = 'position:absolute;right:-3px;bottom:-30px;padding:2px 10px;border-radius:6px;' +
+      'background:#76B900;color:#0b1300;font:600 14px -apple-system,Segoe UI,Arial,sans-serif;white-space:nowrap;';
+    ring.appendChild(tag);
+    document.documentElement.appendChild(ring);
+    setTimeout(() => { ring.style.opacity = '0'; setTimeout(() => ring.remove(), 600); }, 1300);
+    done();
+  }, 260);
+})"""
+
+# Used with ``fast_actions``: the only visible match of a CSS selector, or why there is none.
+PICK_JS = r"""selector => {
+  const visible = [...document.querySelectorAll(selector)].filter(el => {
+    const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+  });
+  return visible.length === 1 ? visible[0] : (visible.length ? 'ambiguous' : 'none');
+}"""
+
+# Used with ``fast_actions``: the events of a mouse click, in one round trip. Resolves to the
+# address of a new-window link, which is not clicked, or to whether the click began a navigation.
+CLICK_JS = r"""el => new Promise(done => {
+  if (el.tagName === 'A' && el.target === '_blank') return done({link: el.href});
+  let leaving = false;
+  const note = () => { leaving = true; };
+  addEventListener('beforeunload', note);
+  const r = el.getBoundingClientRect();
+  const at = {bubbles: true, cancelable: true, composed: true, view: window, button: 0,
+              clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
+  el.dispatchEvent(new PointerEvent('pointerdown', at));
+  el.dispatchEvent(new MouseEvent('mousedown', at));
+  if (typeof el.focus === 'function') el.focus({preventScroll: true});
+  el.dispatchEvent(new PointerEvent('pointerup', at));
+  el.dispatchEvent(new MouseEvent('mouseup', at));
+  el.click();
+  setTimeout(() => { removeEventListener('beforeunload', note); done({navigating: leaving}); }, 40);
+})"""
+
 # Scroll the first visible text node that contains the text into view.
-FIND_JS = r"""text => {
+FIND_JS = r"""([text, smooth]) => {
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode())) {
     const parent = node.parentElement;
     if (parent && !['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(parent.tagName) &&
         node.textContent.toLowerCase().includes(text.toLowerCase()) && parent.getClientRects().length) {
-      parent.scrollIntoView({block: 'center'});
+      parent.scrollIntoView({block: 'center', behavior: smooth ? 'smooth' : 'auto'});
       break;
     }
   }
@@ -131,7 +182,8 @@ class BrowserSession:
     """The ``interact`` tool: one browser per conversation, driven one action at a time.
 
     Actions are serialized. Cookies, form contents, and tabs persist until ``close`` or
-    ``reset``.
+    ``reset``. With ``cdp_url`` the session works in a visible Chrome, which it never closes,
+    and it moves to that browser as soon as it can be reached.
 
     Args:
         config: Browser options.
@@ -147,10 +199,11 @@ class BrowserSession:
         self._page = None
         self._lock = asyncio.Lock()
         self._generation = 0
+        self._visible_tried = None
 
     @property
     def mode(self) -> str:
-        """How the browser runs: ``headless``, or empty before the first action."""
+        """``cdp`` in a visible Chrome, ``headless`` otherwise, or empty before the first action."""
         return self._opened.mode if self._opened is not None else ""
 
     async def close(self) -> None:
@@ -182,21 +235,61 @@ class BrowserSession:
                 await manager.__aexit__(None, None, None)
 
     async def _stale(self) -> bool:
-        """True when the current page can no longer be used."""
+        """True when the current page can no longer be used, or a visible Chrome became available.
+
+        A visible Chrome can be closed and started again between conversations. Its old page
+        is then gone for good, and a session that fell back to the headless browser should
+        move to the visible one as soon as it answers.
+        """
         if self._page is None:
             return True
         browser = self._page.context.browser
-        return self._page.is_closed() or (browser is not None and not browser.is_connected())
+        if self._page.is_closed() or (browser is not None and not browser.is_connected()):
+            return True
+        if self.mode != "cdp":
+            # Try a visible Chrome again only when it is not the one that was tried before:
+            # one that refused the attach would refuse it again, and every attempt starts
+            # the browser from scratch.
+            visible = await self._visible_browser()
+            return visible is not None and visible != self._visible_tried
+        return False
 
-    async def _start(self) -> None:
+    async def _visible_browser(self) -> str | None:
+        """Identify the Chrome at ``cdp_url`` and whether it has a tab; None when nothing answers."""
+        if not self.config.cdp_url:
+            return None
+        base = self.config.cdp_url.rstrip("/")
+
+        def ask():
+            opener = build_opener(ProxyHandler({}))
+            with opener.open(f"{base}/json/version", timeout=0.5) as reply:
+                browser = json.load(reply).get("webSocketDebuggerUrl", "")
+            with opener.open(f"{base}/json/list", timeout=0.5) as reply:
+                return f"{browser} tabs={bool(json.load(reply))}"
+
+        try:
+            return await asyncio.to_thread(ask)
+        except (OSError, ValueError):
+            return None
+
+    async def _start(self) -> bool:
+        """Make sure a browser is running. True when it replaced one that was in use.
+
+        After a replacement the model's last snapshot describes a page that this browser does
+        not show, so the caller must not apply a page-dependent action to it.
+        """
+        replaced = False
         if self._manager is not None and await self._stale():
-            logger.info("Browser page is gone; starting the browser again")
+            logger.info("Browser page is gone or a visible Chrome is now reachable; starting the browser again")
             await self._stop()
+            replaced = True
         if self._manager is None:
-            manager = open_page(self.config, allow_writes=True)
+            self._visible_tried = await self._visible_browser()
+            manager = open_page(self.config, allow_writes=True, visible=True)
             self._opened = await manager.__aenter__()
             self._manager = manager
             self._page = self._opened.page
+        return replaced
 
     def _tabs(self) -> list:
         """Open pages that the tools created, in the order the browser reports them."""
@@ -217,6 +310,18 @@ class BrowserSession:
         if not ref:
             raise ValueError("Provide a current ref, exact visible label, or css= selector")
         if ref.startswith("css="):
+            if self.config.fast_actions:
+                # One round trip for a plain CSS selector. Selectors that only Playwright
+                # understands raise in the page and fall through to the locator below.
+                found = None
+                with suppress(Exception):
+                    handle = await self._page.evaluate_handle(PICK_JS, ref[4:])
+                    if element := handle.as_element():
+                        return element
+                    found = await handle.json_value()
+                    await handle.dispose()
+                if found == "ambiguous":
+                    raise ValueError("Target is ambiguous. Use a current element ref or a more precise css= selector")
             locators = [self._page.locator(ref[4:])]
         else:
             locators = [
@@ -258,7 +363,25 @@ class BrowserSession:
 
     async def _act(self, page, element, action: str, text: str) -> None:
         """Click, type into, select in, or press a key on ``element``."""
-        if action == "click":
+        if self.config.highlight:
+            with suppress(Exception):
+                await element.evaluate(HIGHLIGHT_JS, f"agent · {action}")
+        if action == "click" and self.config.fast_actions:
+            before = page.url
+            try:
+                clicked = await element.evaluate(CLICK_JS)
+            except Exception as exc:
+                # A fast page can replace the document before the script reports back.
+                if "context was destroyed" not in str(exc) and "navigat" not in str(exc).lower():
+                    raise
+                clicked = {"navigating": True}
+            if clicked.get("link"):
+                await check_url(clicked["link"], self.config)
+                await page.goto(clicked["link"], wait_until="domcontentloaded")
+            elif clicked.get("navigating"):
+                with suppress(Exception):
+                    await page.wait_for_url(lambda url: url != before, wait_until="domcontentloaded", timeout=5000)
+        elif action == "click":
             # Follow a new-window link in this guarded tab. ``new_tab`` opens another tab when
             # the model wants one.
             link = await element.evaluate("el => el.tagName === 'A' && el.target === '_blank' ? el.href : null")
@@ -268,6 +391,8 @@ class BrowserSession:
             else:
                 await element.click()
         elif action == "type":
+            # One edit of this element, with or without the highlight: text that is entered in
+            # steps follows the focus, and a page can move the focus on the first input event.
             await element.fill(text)
         elif action == "select":
             await element.select_option(label=text)
@@ -289,14 +414,28 @@ class BrowserSession:
         if len(target) > 2000 or len(text) > 4000:
             raise ValueError("Browser argument exceeds size limit")
         async with self._lock, asyncio.timeout(ACTION_TIMEOUT_SECS):
-            await self._start()
+            replaced = await self._start()
             page = self._page
+            if replaced and action not in {"navigate", "new_tab"}:
+                # The action was chosen for a page of the previous browser. A label or selector
+                # could match a different element here, so show the model where it is now and
+                # let it decide again.
+                data = await self.snapshot()
+                data["browser_changed"] = True
+                if action != "snapshot":
+                    data["action_not_performed"] = action
+                    data["note"] = (
+                        "The browser was replaced, so this is a different page from the one in your "
+                        f"last snapshot and the {action} action was not performed. Review this "
+                        "snapshot and send the action again if it still applies."
+                    )
+                return data
             if action in {"navigate", "new_tab"}:
                 await check_url(target, self.config)
                 if action == "new_tab":
                     page = await page.context.new_page()
                     self._opened.allowed_pages.add(page)
-                    await guard_page(page, self.config, allow_writes=True)
+                    await guard_page(page, self.config, allow_writes=True, block_media=self.mode != "cdp")
                     self._page = page
                 await page.goto(target, wait_until="domcontentloaded", timeout=15000)
                 await page.wait_for_timeout(self.config.settle_ms)
@@ -362,7 +501,9 @@ class BrowserSession:
                         arg=text,
                         timeout=2000,
                     )
-                await page.evaluate(FIND_JS, text)
+                await page.evaluate(FIND_JS, [text, self.config.highlight])
+                if self.config.highlight:
+                    await page.wait_for_timeout(350)
             elif action == "wait":
                 await page.wait_for_timeout(max(0, min(3000, int(target or "1000"))))
             elif action == "scroll":
@@ -385,6 +526,9 @@ class BrowserSession:
                     self._page = tabs[0] if closing is page else page
                 else:
                     raise ValueError("Keep one tab open; navigate it to a new URL instead")
+                if self.mode == "cdp":
+                    # Show the user the tab that the next actions will use.
+                    await self._page.bring_to_front()
             return await self.snapshot(text if action == "find" else "")
 
     def _compact_history(self, result: dict) -> None:

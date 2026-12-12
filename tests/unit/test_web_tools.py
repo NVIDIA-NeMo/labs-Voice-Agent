@@ -252,6 +252,55 @@ def test_read_web_page_renders_scripts_and_reports_http_errors(site):
     asyncio.run(run())
 
 
+def test_visible_chrome_that_cannot_be_reached_falls_back_to_headless(monkeypatch):
+    """``open_page`` asks for the visible browser first and launches its own when that fails."""
+    playwright_api = pytest.importorskip("playwright.async_api")
+    calls = []
+
+    class _Stop(Exception):
+        pass
+
+    class _Chromium:
+        async def connect_over_cdp(self, url, timeout):
+            calls.append(("attach", url))
+            raise OSError("connection refused")
+
+        async def launch(self, **options):
+            calls.append(("launch", options))
+            raise _Stop()
+
+    class _Playwright:
+        chromium = _Chromium()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(playwright_api, "async_playwright", lambda: _Playwright())
+
+    async def run():
+        config = BrowserConfig(cdp_url="http://127.0.0.1:9222", executable_path="/opt/chrome")
+        with pytest.raises(_Stop):
+            async with web_tools.open_page(config, allow_writes=True, visible=True):
+                pass
+        assert [name for name, _ in calls] == ["attach", "launch"]
+        assert calls[0][1] == "http://127.0.0.1:9222"
+        launch = calls[1][1]
+        assert launch["headless"] and launch["executable_path"] == "/opt/chrome"
+        # The headless browser always gets the guarding proxy as its only route.
+        assert launch["proxy"]["server"].startswith("http://127.0.0.1:")
+        calls.clear()
+        # The read tool never asks for the visible browser.
+        with pytest.raises(_Stop):
+            async with web_tools.open_page(config):
+                pass
+        assert [name for name, _ in calls] == ["launch"]
+
+    asyncio.run(run())
+
+
 def test_search_providers_are_validated():
     assert BrowserConfig().search_providers == ("yahoo", "bing")
     assert BrowserConfig.from_mapping({"search_providers": ["bing"]}).search_providers == ("bing",)
@@ -470,3 +519,25 @@ def test_a_page_cannot_reach_a_private_address_that_passed_the_first_check(site,
         assert "403" in str(refused.value) or "ERR_" in str(refused.value)
 
     asyncio.run(run())
+
+
+def test_a_visible_tab_is_chosen_by_whole_origin_never_by_prefix():
+    config = BrowserConfig(allowed_origins=("http://localhost:80", "https://app.example.com"))
+    tab = lambda url: SimpleNamespace(url=url)  # noqa: E731
+    lookalikes = [
+        tab("http://localhost:8080/admin"),
+        tab("http://localhost:80.evil.example/"),
+        tab("https://app.example.com.evil.example/login"),
+        tab("https://app.example.community/"),
+        tab("https://mail.example.com/inbox"),
+    ]
+    # None of these is an allowed origin, although each shares a prefix with one.
+    assert web_tools.pick_tab(lookalikes, config) is None
+    blank = tab("about:blank")
+    assert web_tools.pick_tab([*lookalikes, blank], config) is blank
+    allowed = tab("https://app.example.com/orders?id=7")
+    assert web_tools.pick_tab([*lookalikes, blank, allowed], config) is allowed
+    assert web_tools.pick_tab([tab("http://localhost:80/")], config).url == "http://localhost:80/"
+    # Without allowed origins only an empty tab is taken.
+    assert web_tools.pick_tab([allowed], BrowserConfig()) is None
+    assert web_tools.pick_tab([allowed, blank], BrowserConfig()) is blank
