@@ -190,14 +190,21 @@ The following practices make a small model more dependable with the browser.
   `interact` rarely needs `read`.
 - **Ask for action, not narration.** Models tend to say that they will open a page without emitting the
   call. Tell the model to call the tool right away and to keep going until the task is done.
-- **Point the model at the latest result.** Tell it to use references from the most recent snapshot and to
-  take a new snapshot when a reference is rejected.
+- **Point the model at the latest snapshot.** Tell it to use references from the most recent snapshot and to
+  take a new snapshot when a reference is rejected or when it needs to see the page again. With
+  `concise_type_result`, the result of `type` is a confirmation without an element list.
 - **Set `concise_type_result`.** A snapshot truncates long field values, which a model can misread as a
   failed edit and type again. The short confirmation prevents the repeat.
 - **Keep speech and page text apart.** Tell the model to summarize in a sentence or two and never to read
   out URLs, references, or long passages.
-- **Require confirmation in words, and enforce it in configuration.** Tell the model to ask before it buys,
-  sends, publishes, or submits, and put the controls that it must never use in `blocked_selectors`.
+- **Limit retries.** A click or a submission that reports a failure may still have taken effect. Tell the
+  model to retry only reads and results marked `action_not_performed`, to inspect the page after any other
+  failure, and to stop and tell the user when it cannot tell whether a transaction went through.
+- **Ask for confirmation in the prompt, and enforce authorization in the application.** Tell the model to
+  ask before it buys, sends, publishes, or submits. The prompt is a request to the model, not a control.
+  `blocked_selectors` keeps the model off a specific control, but it cannot require a spoken yes, and it
+  does not stop another control from submitting the same transaction. Where a step needs authorization, the
+  application that handles the transaction has to require it. Refer to [Limitations](#limitations).
 - **Give the tool time.** Keep `llm.function_call_timeout_secs` at 30 or more, and use `warm_start` so the
   first action does not wait for the browser to launch.
 
