@@ -216,6 +216,10 @@ def test_warm_start_opens_the_start_url_and_reset_clears_state(site):
         session = built.session
         try:
             await built.start()
+            if session._page is None:
+                # A failed warm start is only logged. Start the browser the ordinary way, so that
+                # a missing Chromium skips this test instead of failing it.
+                await session.perform("snapshot")
             assert session._page.url == f"{site}/form"
             await session.perform("type", "Search", "to be forgotten")
             await built.reset()
