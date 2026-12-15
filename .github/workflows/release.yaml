@@ -47,10 +47,7 @@ on:
         default: true
         type: boolean
 
-permissions:
-  id-token: write
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -59,6 +56,7 @@ concurrency:
 jobs:
   ephemeral-runner-routing:
     uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_ephemeral_runner_routing.yml@4fe957d4ea5816af1d67fae130bbab4b434c10b3 # v1.9.2
+    permissions: {}
     if: (vars.ENABLE_RELEASE_WORKFLOW || 'false') == 'true'
     with:
       lane: ${{ vars.NEMO_CI_EPHEMERAL_LANE }}
@@ -69,6 +67,10 @@ jobs:
   pre-flight:
     needs: [ephemeral-runner-routing]
     uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_cicd_preflight.yml@8f1d0be4ca56756c0e8990fe0adce8e32bb5dba8
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
     if: (vars.ENABLE_RELEASE_WORKFLOW || 'false') == 'true'
     with:
       default_runner_prefix: ${{ vars.DEFAULT_RUNNER_PREFIX }}
@@ -80,6 +82,10 @@ jobs:
   release:
     uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_release_library.yml@ef5bdc50a769fa69c86be05782f8c03233268d38
     needs: [pre-flight]
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
     if: |
       (vars.ENABLE_RELEASE_WORKFLOW || 'false') == 'true'
       && !cancelled() && !failure()
@@ -100,4 +106,13 @@ jobs:
       publish-docs: ${{ inputs.publish-docs || true }}
       docs-target-path: nemo/labs-voice-agent
       restrict-to-admins: true
-    secrets: inherit
+    secrets:
+      OIDC_EXCHANGE_URL: ${{ secrets.OIDC_EXCHANGE_URL }}
+      AWS_ASSUME_ROLE_ARN: ${{ secrets.AWS_ASSUME_ROLE_ARN }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AKAMAI_HOST: ${{ secrets.AKAMAI_HOST }}
+      AKAMAI_CLIENT_TOKEN: ${{ secrets.AKAMAI_CLIENT_TOKEN }}
+      AKAMAI_CLIENT_SECRET: ${{ secrets.AKAMAI_CLIENT_SECRET }}
+      AKAMAI_ACCESS_TOKEN: ${{ secrets.AKAMAI_ACCESS_TOKEN }}
+      S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
