@@ -164,6 +164,30 @@ Two options help in this setup.
 > sessions, to anyone who can connect to it. Bind it to the loopback address, reach it through an
 > authenticated tunnel, and use a separate browser profile.
 
+## Sample Site
+
+`examples/browser_sample_site/` holds PaperDesk, a small fictional review portal for trying the `interact`
+tool without touching a real website. It has three linked pages, text boxes with a length limit, and a
+submission that cannot be undone, so one short conversation exercises navigation, reading, typing, and a
+confirmation. Serve it on the machine that runs the server with the following command.
+
+```bash
+python -m http.server 8011 --bind 127.0.0.1 --directory examples/browser_sample_site
+```
+
+The site is on a private address, so list its origin in `allowed_origins`, as in the following example.
+
+```yaml
+browser:
+  enabled: true
+  tools: [interact]
+  allowed_origins: ["http://127.0.0.1:8011"]
+  warm_start: true
+  start_url: "http://127.0.0.1:8011/index.html"
+```
+
+The `README.md` in that directory describes the pages and lists things to say.
+
 ## Prompting Notes
 
 The tool description already tells the model how to use the browser, but a small model follows a short,
