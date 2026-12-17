@@ -33,6 +33,10 @@ from nemo_voice_agent.pipecat.bot_server import (
     run_bot_websocket_server,
     run_bot_with_fastapi,
 )
+from nemo_voice_agent.pipecat.processors.frameworks.pipeline_events import (
+    PipelineEventObserver,
+    create_pipeline_info_action,
+)
 from nemo_voice_agent.pipecat.processors.frameworks.rtvi import RTVIObserver
 from nemo_voice_agent.pipecat.processors.frameworks.rtvi_actions import (
     TaskRef,
@@ -144,14 +148,12 @@ async def run_bot_websocket(host: str, port: int):
         OmegaConf.to_container(browser_options, resolve=True) if browser_options is not None else None,
         context=context,
     )
+    registered_tools = []
     if server_config.llm.get("enable_tool_calling", False):
         logger.info("Tool calling enabled; registering initial tools...")
-        register_direct_tools_to_llm(
-            llm=llm,
-            context=context,
-            tool_mixins=[tts],
-            tools=[tool_get_city_weather, *browser_tools.tools],
-        )
+        tools = [tool_get_city_weather, *browser_tools.tools]
+        register_direct_tools_to_llm(llm=llm, context=context, tool_mixins=[tts], tools=tools)
+        registered_tools = [tool.__name__ for tool in tools]
         resettable.append(browser_tools)
         # With ``browser.warm_start``, launch the browser in the background so that startup
         # and the first browser action do not wait for it.
@@ -164,13 +166,38 @@ async def run_bot_websocket(host: str, port: int):
                 "browser.enabled is true but llm.enable_tool_calling is false; browser tools are not registered."
             )
 
+    # Optional ``inspector:`` block. When enabled, the server reports pipeline events and the
+    # web client draws them: transcript, turn timeline, response times, and tool calls.
+    event_observer = None
+    if (server_config.get("inspector") or {}).get("enabled", False):
+        turn_config = server_config.get("turn_taking") or {}
+        nemo_turn_taking = turn_config.get("type", "nemo") == "nemo"
+        event_observer = PipelineEventObserver(
+            rtvi,
+            info={
+                "asr": server_config.stt.get("model"),
+                "diar": server_config.diar.get("model") if diar is not None else None,
+                "end_of_turn": turn_config.get("end_of_turn", "vad") if nemo_turn_taking else "speech_timeout",
+                "llm": server_config.llm.get("model"),
+                "tts": server_config.tts.get("model"),
+                "tools": registered_tools,
+            },
+            tool_details=lambda: (
+                {"browser": browser_tools.session.mode} if getattr(browser_tools.session, "mode", "") else {}
+            ),
+        )
+        if turn_taking is not None:
+            turn_taking.event_callback = event_observer.on_turn_taking_event
+        resettable.append(event_observer)
+
     task_ref = TaskRef()
     register_client_message_handlers(
         rtvi,
         [
             create_reset_context_action(
                 task_ref, user_agg, assistant_agg, original_messages, resettable, start_new_turn=True
-            )
+            ),
+            create_pipeline_info_action(event_observer),
         ],
     )
 
@@ -184,6 +211,7 @@ async def run_bot_websocket(host: str, port: int):
         observers=[
             RTVIObserver(rtvi, params=RTVIObserverParams()),
             RTVIAudioLoggerObserver(audio_logger=audio_logger),
+            *([event_observer] if event_observer is not None else []),
         ],
         idle_timeout_secs=None,
         cancel_on_idle_timeout=False,

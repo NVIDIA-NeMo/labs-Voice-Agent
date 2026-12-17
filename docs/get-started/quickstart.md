@@ -181,6 +181,7 @@ Use the browser controls to manage the active session and inspect its state:
 | **Reset** | Start a fresh conversation on the same connection. The agent stops its current reply and greets you again using the configured system prompt. The server also resets its speech services and learns speaker identities again. |
 | **Microphone Volume** bar | View the local input level from a browser `AnalyserNode`. Use it to confirm that the microphone is active. |
 | **Debug Info** panel | View a timestamped log with user transcripts in blue and bot responses in green. |
+| **Pipeline inspector** | With `inspector.enabled: true` in the server config, view the live transcript, a timeline of every turn with its response time, and the tool calls. Refer to [Pipeline Inspector](../build-voice-agents/extend/protocols/client-protocol.md#pipeline-inspector). |
 
 ## Next Steps
 
