@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!--
+  SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+  SPDX-License-Identifier: Apache-2.0
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reviews for submission 2417 — PaperDesk Review Portal (demo)</title>
+  <link rel="stylesheet" href="/assets/paperdesk.css">
+</head>
+<body data-page="submission">
+  <div class="topbar">
+    <a class="brand" href="/index.html" aria-label="PaperDesk home"><span class="brand-mark">❡</span>PaperDesk <small>Review Portal</small></a>
+    <nav aria-label="Main">
+      <a href="/index.html">My submissions</a>
+    </nav>
+    <div class="spacer"></div>
+    <div class="deadline" aria-label="Rebuttal deadline"><span>Rebuttal closes in</span><strong id="countdown">18:00</strong></div>
+    <div class="who">Signed in as J. Marlowe</div>
+  </div>
+
+  <main>
+    <div class="crumbs"><a href="/index.html">My submissions</a> › Submission #2417</div>
+    <h1>Listening While Speaking: Streaming Turn-Taking for Full-Duplex Voice Agents</h1>
+    <p class="sub">Submission #2417 · J. Marlowe</p>
+
+    <section class="card summary" id="review-summary" aria-label="Review summary">
+      <span class="label">3 reviews</span>
+      <span class="item">Reviewer 1: <span class="pill accept">Accept (4)</span></span>
+      <span class="item">Reviewer 3: <span class="pill weak">Weak accept (3)</span></span>
+      <span class="item">Reviewer 2: <span class="pill reject">Reject (1)</span></span>
+    </section>
+
+    <article class="card review" id="review-1" aria-label="Review by Reviewer 1">
+      <header><h2>Reviewer 1</h2><span class="pill accept">Accept (4)</span><span class="score">Confidence: high</span></header>
+      <div class="body">
+        <blockquote id="review-1-text">A clear and useful paper on turn-taking for streaming voice agents. The latency analysis is convincing and the system is easy to reproduce.</blockquote>
+        <div class="field">
+          <label for="rebuttal-1">Rebuttal to Reviewer 1 <span class="count" id="count-1">0 / 2500</span></label>
+          <textarea id="rebuttal-1" data-rebuttal="1" maxlength="2500" aria-label="Rebuttal to Reviewer 1" placeholder="Optional reply to Reviewer 1"></textarea>
+        </div>
+      </div>
+    </article>
+
+    <article class="card review is-reject" id="review-2" aria-label="Review by Reviewer 2">
+      <header><h2>Reviewer 2</h2><span class="pill reject">Reject (1)</span><span class="score">Confidence: very high</span></header>
+      <div class="body">
+        <blockquote id="review-2-text">The paper is clearly written. However, the authors fail to compare against <a id="cited-paper-link" href="/papers/featherstone2025.html" aria-label="Featherstone and Quill (2025)">Featherstone and Quill (2025)</a>, which addresses the same problem. Without this comparison I cannot recommend acceptance.</blockquote>
+        <div class="field">
+          <label for="rebuttal-2">Rebuttal to Reviewer 2 <span class="count" id="count-2">0 / 2500</span></label>
+          <textarea id="rebuttal-2" data-rebuttal="2" maxlength="2500" aria-label="Rebuttal to Reviewer 2" placeholder="Reply to Reviewer 2"></textarea>
+        </div>
+      </div>
+    </article>
+
+    <article class="card review" id="review-3" aria-label="Review by Reviewer 3">
+      <header><h2>Reviewer 3</h2><span class="pill weak">Weak accept (3)</span><span class="score">Confidence: medium</span></header>
+      <div class="body">
+        <blockquote id="review-3-text">Solid engineering with a well designed evaluation. An ablation of the right-context length would strengthen the paper.</blockquote>
+        <div class="field">
+          <label for="rebuttal-3">Rebuttal to Reviewer 3 <span class="count" id="count-3">0 / 2500</span></label>
+          <textarea id="rebuttal-3" data-rebuttal="3" maxlength="2500" aria-label="Rebuttal to Reviewer 3" placeholder="Optional reply to Reviewer 3"></textarea>
+        </div>
+      </div>
+    </article>
+
+    <section class="card submitbar" aria-label="Submit">
+      <p id="submit-note">One rebuttal per submission. You cannot edit it after submitting.</p>
+      <button class="btn big" id="submit-rebuttal" type="button" aria-label="Submit rebuttal">Submit rebuttal</button>
+    </section>
+  </main>
+
+  <div class="modal-backdrop" id="received-modal" role="dialog" aria-modal="true" aria-labelledby="received-title">
+    <div class="card modal">
+      <div class="tick">✓</div>
+      <h2 id="received-title">Rebuttal received</h2>
+      <p>Received at <strong id="received-time">11:44 pm</strong>, before the deadline.</p>
+    </div>
+  </div>
+
+  <footer class="demo">Demo — fictional content</footer>
+  <script src="/assets/paperdesk.js"></script>
+</body>
+</html>
