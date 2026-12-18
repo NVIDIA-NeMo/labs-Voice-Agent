@@ -186,6 +186,7 @@ class WebsocketClientApp {
       this.statusSpan.textContent = status;
     }
     setConnected(document.body, status === 'Connected');
+    if (status !== 'Connected') this.inspector?.disconnected();
     this.log(`Status: ${status}`);
   }
 

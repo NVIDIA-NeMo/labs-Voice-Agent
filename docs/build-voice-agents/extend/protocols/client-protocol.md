@@ -184,6 +184,8 @@ wiring.
   160 characters, and tool results are not sent. Leave the inspector off when the client must not receive
   them.
 - The inspector keeps the last 40 turns. An older turn leaves the page with its transcript and tool entries.
+- When the connection drops, the bars that were still growing end at that moment, a running tool call is shown
+  as disconnected, and the events of the next session start new rows.
 
 ### Client Tests
 

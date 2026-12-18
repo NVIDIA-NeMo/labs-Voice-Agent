@@ -35,6 +35,8 @@ interface Turn {
   segments: Segment[];
   /** Transcript and tool log entries of this turn: agent replies, notes, tool calls. */
   nodes: HTMLElement[];
+  /** The connection dropped during or after this turn. Later events do not touch it. */
+  ended: boolean;
 }
 
 /** Turns kept on the page. Older turns leave with their transcript and tool entries. */
@@ -213,6 +215,40 @@ export class Inspector {
     this.clear();
   }
 
+  /**
+   * The connection dropped. Everything in flight ends now, so that bars stop growing and the
+   * events of the next session start new rows instead of continuing these.
+   */
+  public disconnected(): void {
+    if (!this.active) return;
+    const now = this.now();
+    this.pending = null;
+    this.botSpeaking = false;
+    this.agentBubble = null;
+    this.agentText = '';
+    this.idleChips();
+    for (const turn of this.turns) {
+      turn.speech.forEach((s) => { if (s.end === null) s.end = now; });
+      turn.agent.forEach((s) => { if (s.end === null) s.end = now; });
+      turn.tools.forEach((s) => { if (s.end === null) Object.assign(s, { end: now, ok: false, cancelled: true }); });
+      turn.ended = true;
+    }
+    this.toolLog.querySelectorAll('.insp-running').forEach((line) => {
+      line.classList.replace('insp-running', 'insp-cancelled');
+      (line.querySelector('.insp-tool-ms') as HTMLElement).textContent = 'disconnected';
+    });
+    // A turn that got neither words nor an answer leaves no row.
+    this.turns.filter((x) => !x.decision && !x.text && !x.tools.length && !x.agent.length).forEach((x) => this.dropTurn(x));
+    this.schedule();
+  }
+
+  /** No stage is working: stop the chip timers and switch every chip off. */
+  private idleChips(): void {
+    this.chipTimers.forEach((timer) => window.clearTimeout(timer));
+    this.chipTimers.clear();
+    this.chips.forEach((chip) => chip.classList.remove('insp-active'));
+  }
+
   public clear(): void {
     this.turns = [];
     this.unowned = [];
@@ -222,6 +258,7 @@ export class Inspector {
     this.botSpeaking = false;
     this.agentBubble = null;
     this.agentText = '';
+    this.idleChips();
     this.transcript.innerHTML = '';
     this.timeline.innerHTML = '';
     this.toolLog.innerHTML = '';
@@ -251,7 +288,7 @@ export class Inspector {
       const last = this.turns[this.turns.length - 1];
       // The final transcript and the end-of-turn decision arrive together, in either order.
       turn = this.listeningTurn(false)
-        ?? (last && !last.finalized && !last.agent.length && !last.tools.length ? last : this.newTurn());
+        ?? (last && !last.finalized && !last.ended && !last.agent.length && !last.tools.length ? last : this.newTurn());
       turn.text = body.trim();
       turn.segments = tagged;
       turn.finalized = true;
@@ -361,12 +398,26 @@ export class Inspector {
           if (!this.pending.speech.some((x) => x.end === null)) this.pending.speech.push({ start: t, end: null });
         } else {
           const turn = this.listeningTurn(true)!;
+          if (this.pending) {
+            // Speech over the agent that is still undecided, such as a cough or the first words
+            // of this utterance, belongs to the turn that starts now.
+            const earlier = this.pending;
+            this.pending = null;
+            turn.speech.push(...earlier.speech);
+            turn.speech.sort((a, b) => a.start - b.start);
+            turn.checks.push(...earlier.checks);
+            if (!turn.text && earlier.text) {
+              Object.assign(turn, { text: earlier.text, partial: earlier.partial, segments: earlier.segments, speaker: earlier.speaker });
+              this.showBubble(turn);
+            }
+          }
           if (!turn.speech.some((x) => x.end === null)) turn.speech.push({ start: t, end: null });
         }
         break;
       }
       case 'vad.stop': {
-        const open = (this.pending ?? this.listeningTurn(false))?.speech.find((x) => x.end === null);
+        const open = this.pending?.speech.find((x) => x.end === null)
+          ?? this.listeningTurn(false)?.speech.find((x) => x.end === null);
         if (open) open.end = t;
         break;
       }
@@ -405,7 +456,7 @@ export class Inspector {
       }
       case 'barge_in': {
         // The turn whose audio was cut is the latest one that has agent audio.
-        const cut = [...this.turns].reverse().find((x) => x.agent.length);
+        const cut = [...this.turns].reverse().find((x) => x.agent.length && !x.ended);
         if (cut) cut.bargeAt = t;
         this.agentBubble?.classList.add('insp-interrupted');
         this.agentBubble = null; // the next reply starts a new line
@@ -431,6 +482,7 @@ export class Inspector {
       case 'tool.end': {
         this.hold('tools', false);
         const tool = this.turns.flatMap((x) => x.tools).find((x) => x.id === event.id);
+        if (tool && tool.end !== null) break; // ended with a connection that dropped
         if (tool) Object.assign(tool, { end: t, ok: !!event.ok, ms: event.ms, cancelled: !!event.cancelled });
         const line = Array.from(this.toolLog.children).find((c) => (c as HTMLElement).dataset.id === event.id) as HTMLElement;
         if (line) {
@@ -450,7 +502,7 @@ export class Inspector {
         this.hold('llm', false);
         this.hold('tts', true);
         const turn = this.respondingTurn() ?? last;
-        if (turn) {
+        if (turn && !turn.ended) {
           turn.agent.push({ start: t, end: null });
           if (turn.latencyMs === null && turn.decision) {
             turn.latencyMs = (t - turn.decision.t) * 1000 + (turn.decision.vadMs ?? 0);
@@ -484,7 +536,7 @@ export class Inspector {
     return {
       id: this.nextId++, speaker: null, text: '', partial: '', finalized: false, speech: [], checks: [],
       decision: null, tools: [], agent: [], ignored: [], bargeAt: null, latencyMs: null, row: null, bubble: null,
-      segments: [], nodes: [],
+      segments: [], nodes: [], ended: false,
     };
   }
 
@@ -523,7 +575,7 @@ export class Inspector {
   /** The turn the user is still speaking in (no end-of-turn decision yet). */
   private listeningTurn(create: boolean): Turn | null {
     const last = this.turns[this.turns.length - 1];
-    if (last && !last.decision) return last;
+    if (last && !last.decision && !last.ended) return last;
     return create ? this.newTurn() : null;
   }
 
@@ -534,7 +586,10 @@ export class Inspector {
 
   /** The latest turn the agent is answering. */
   private respondingTurn(): Turn | null {
-    for (let i = this.turns.length - 1; i >= 0; i--) if (this.turns[i].decision) return this.turns[i];
+    for (let i = this.turns.length - 1; i >= 0; i--) {
+      if (this.turns[i].ended) return null; // a turn of a connection that dropped
+      if (this.turns[i].decision) return this.turns[i];
+    }
     return null;
   }
 

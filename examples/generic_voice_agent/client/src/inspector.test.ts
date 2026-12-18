@@ -171,6 +171,101 @@ describe('redrawing', () => {
   });
 });
 
+describe('interrupted sessions', () => {
+  let frames = 0;
+  const send = (inspector: Inspector, name: string, t: number, extra: Record<string, unknown> = {}) =>
+    inspector.handle({ type: 'pipeline-event', event: name, t, ...extra });
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+    const original = window.requestAnimationFrame;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames += 1;
+      return original(callback);
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('gives an utterance that follows noise over the agent one finished row', () => {
+    const { inspector, root } = mount();
+    turn(inspector, 0, 100);
+    send(inspector, 'bot.start', 110);
+    send(inspector, 'vad.start', 111); // a cough over the agent, no words
+    send(inspector, 'vad.stop', 111.4);
+    send(inspector, 'bot.stop', 112);
+    send(inspector, 'vad.start', 113); // the real utterance, less than four seconds later
+    inspector.userTranscript('a real request', false);
+    send(inspector, 'vad.stop', 114);
+    inspector.userTranscript('a real request', true);
+    send(inspector, 'eot.decision', 114.1, { source: 'smart_turn_v3', vad_stop_to_decision_ms: 100 });
+    send(inspector, 'bot.start', 114.6);
+    send(inspector, 'bot.stop', 116);
+    vi.advanceTimersByTime(8000);
+
+    const rows = root.querySelectorAll('.insp-timeline .insp-row');
+    expect(rows.length).toBe(2);
+    expect(rows[1].querySelectorAll('.insp-bar-user').length).toBe(2); // the cough and the utterance
+    expect(root.querySelector('.insp-timeline')!.textContent).not.toContain('listening');
+    expect(root.querySelectorAll('.insp-transcript .insp-user').length).toBe(2);
+    frames = 0;
+    vi.advanceTimersByTime(10000);
+    expect(frames).toBe(0);
+  });
+
+  it('ends the bars of a connection that dropped', () => {
+    const { inspector, root } = mount();
+    send(inspector, 'vad.start', 100);
+    inspector.userTranscript('tell me a long story', true);
+    send(inspector, 'vad.stop', 101);
+    send(inspector, 'eot.decision', 101.1, { source: 'smart_turn_v3', vad_stop_to_decision_ms: 100 });
+    send(inspector, 'tool.start', 101.2, { id: 'call-1', name: 'tool_search', arguments: {} });
+    send(inspector, 'bot.start', 101.5);
+    vi.advanceTimersByTime(500);
+
+    inspector.disconnected();
+    vi.advanceTimersByTime(200);
+    const widths = () => Array.from(root.querySelectorAll('.insp-timeline .insp-row')[0].querySelectorAll('.insp-bar-tts, .insp-bar-tool'))
+      .map((bar) => (bar as HTMLElement).style.width);
+    const before = widths();
+    expect(before.length).toBe(2);
+    expect(root.querySelector('.insp-tool-line')!.classList.contains('insp-running')).toBe(false);
+    expect(root.querySelectorAll('.insp-active').length).toBe(0);
+    frames = 0;
+    vi.advanceTimersByTime(10000);
+    expect(frames).toBe(0);
+    expect(widths()).toEqual(before);
+
+    // The next session: its greeting and first turn do not touch the old row.
+    send(inspector, 'bot.start', 130);
+    send(inspector, 'bot.stop', 132);
+    send(inspector, 'tool.end', 132.5, { id: 'call-1', name: 'tool_search', ms: 100, ok: true });
+    turn(inspector, 1, 140);
+    vi.advanceTimersByTime(1000);
+    const rows = root.querySelectorAll('.insp-timeline .insp-row');
+    expect(rows.length).toBe(2);
+    expect(widths()).toEqual(before);
+  });
+
+  it('switches every stage chip off on reset', () => {
+    const { inspector, root } = mount();
+    turn(inspector, 0, 100);
+    send(inspector, 'vad.start', 110);
+    inspector.userTranscript('look it up', true);
+    send(inspector, 'eot.decision', 111, { source: 'smart_turn_v3' });
+    send(inspector, 'tool.start', 111.2, { id: 'call-x', name: 'tool_search', arguments: {} });
+    expect(root.querySelector('.insp-chip.insp-tools')!.classList.contains('insp-active')).toBe(true);
+
+    inspector.clear(); // no tool.end follows
+    expect(root.querySelectorAll('.insp-active').length).toBe(0);
+    send(inspector, 'bot.start', 120); // the new greeting
+    send(inspector, 'bot.stop', 122);
+    vi.advanceTimersByTime(1000);
+    expect(root.querySelectorAll('.insp-active').length).toBe(0);
+  });
+});
+
 describe('saved layout', () => {
   beforeEach(() => {
     localStorage.clear();
