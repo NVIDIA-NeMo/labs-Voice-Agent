@@ -1,0 +1,215 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Regression tests for the pipeline inspector. Run with `npm test`.
+ */
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { Inspector, MAX_TURNS, applyLayout, parseSegments, restoreLayout, setConnected } from './inspector';
+
+const inspectorCss = readFileSync(resolve(__dirname, 'inspector.css'), 'utf8');
+const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+function mount(): { inspector: Inspector; root: HTMLElement } {
+  document.body.innerHTML = '<div id="inspector"></div>';
+  const root = document.getElementById('inspector')!;
+  const inspector = new Inspector(root);
+  inspector.hello({ enabled: true, asr: 'asr', llm: 'llm', tts: 'tts', end_of_turn: 'smart_turn_v3', tools: [] });
+  return { inspector, root };
+}
+
+/** One user turn with a tool call and an agent reply. Returns the server clock after it. */
+function turn(inspector: Inspector, index: number, t: number): number {
+  const event = (name: string, at: number, extra: Record<string, unknown> = {}) =>
+    inspector.handle({ type: 'pipeline-event', event: name, t: at, ...extra });
+  event('vad.start', t);
+  inspector.userTranscript(`request ${index}`, true);
+  event('vad.stop', t + 1);
+  event('eot.decision', t + 1.1, { source: 'smart_turn_v3', vad_stop_to_decision_ms: 100 });
+  event('tool.start', t + 1.2, { id: `call-${index}`, name: 'tool_search', arguments: { query: `q${index}` } });
+  event('tool.end', t + 1.5, { id: `call-${index}`, name: 'tool_search', ms: 300, ok: true });
+  inspector.agentStarted();
+  event('bot.start', t + 1.6);
+  inspector.agentTranscript(`reply ${index}`);
+  event('bot.stop', t + 3);
+  return t + 4;
+}
+
+describe('speaker tags', () => {
+  it('splits a transcript at every tag', () => {
+    expect(parseSegments('<speaker_0> Good morning, <speaker_1> Bob!')).toEqual([
+      { speaker: '0', text: 'Good morning,' },
+      { speaker: '1', text: 'Bob!' },
+    ]);
+    expect(parseSegments('no tags here')).toEqual([{ speaker: null, text: 'no tags here' }]);
+    expect(parseSegments('<speaker_2> one <speaker_2> two')).toEqual([{ speaker: '2', text: 'one two' }]);
+  });
+
+  it('shows each speaker of a final transcript in one timeline turn', async () => {
+    const { inspector, root } = mount();
+    inspector.handle({ type: 'pipeline-event', event: 'vad.start', t: 10 });
+    inspector.userTranscript('<speaker_0> Good morning, <speaker_1> Bob!', true);
+    inspector.handle({ type: 'pipeline-event', event: 'eot.decision', t: 11, source: 'smart_turn_v3' });
+    await frame();
+
+    const lines = root.querySelectorAll('.insp-transcript .insp-user');
+    expect(lines.length).toBe(1);
+    const labels = Array.from(lines[0].querySelectorAll('.insp-who')).map((node) => node.textContent);
+    expect(labels).toEqual(['Speaker 0', 'Speaker 1']);
+    expect(lines[0].querySelector('.insp-text')!.textContent).toBe('Good morning, Speaker 1 Bob!');
+    const inline = lines[0].querySelector('.insp-who-inline') as HTMLElement;
+    expect(inline.dataset.speaker).toBe('1');
+
+    const rows = root.querySelectorAll('.insp-timeline .insp-row');
+    expect(rows.length).toBe(1);
+    expect(rows[0].querySelector('.insp-who')!.textContent).toBe('Speakers 0, 1');
+    expect(rows[0].querySelector('.insp-row-text')!.textContent).toBe('Good morning, Bob!');
+  });
+
+  it('keeps a single label for a single speaker', () => {
+    const { inspector, root } = mount();
+    inspector.userTranscript('<speaker_1> Hello there', true);
+    const line = root.querySelector('.insp-transcript .insp-user')!;
+    expect(Array.from(line.querySelectorAll('.insp-who')).map((node) => node.textContent)).toEqual(['Speaker 1']);
+    expect(line.querySelector('.insp-text')!.textContent).toBe('Hello there');
+  });
+});
+
+describe('history limit', () => {
+  it('drops the transcript and tool entries of expired turns', async () => {
+    const { inspector, root } = mount();
+    inspector.agentTranscript('greeting'); // shown before the first turn
+    let t = 100;
+    for (let index = 0; index < MAX_TURNS + 2; index++) t = turn(inspector, index, t);
+    await frame();
+
+    expect(root.querySelectorAll('.insp-timeline .insp-row').length).toBe(MAX_TURNS);
+    expect(root.querySelectorAll('.insp-transcript .insp-user').length).toBe(MAX_TURNS);
+    expect(root.querySelectorAll('.insp-transcript .insp-agent').length).toBe(MAX_TURNS);
+    expect(root.querySelectorAll('.insp-toollog .insp-tool-line').length).toBe(MAX_TURNS);
+    const text = root.querySelector('.insp-transcript')!.textContent!;
+    expect(text).not.toContain('greeting');
+    expect(text).not.toContain('request 1 ');
+    expect(text).toContain(`reply ${MAX_TURNS + 1}`);
+  });
+
+  it('applies the limit to turns that start as an interruption', async () => {
+    const { inspector, root } = mount();
+    let t = 100;
+    for (let index = 0; index < MAX_TURNS; index++) t = turn(inspector, index, t);
+    // The user speaks over the agent: the speech is held back until it proves to be a turn.
+    inspector.handle({ type: 'pipeline-event', event: 'bot.start', t });
+    inspector.handle({ type: 'pipeline-event', event: 'vad.start', t: t + 0.5 });
+    inspector.userTranscript('stop', false);
+    inspector.handle({ type: 'pipeline-event', event: 'barge_in', t: t + 1 });
+    inspector.handle({ type: 'pipeline-event', event: 'eot.decision', t: t + 1.5, source: 'smart_turn_v3' });
+    await frame();
+
+    expect(root.querySelectorAll('.insp-timeline .insp-row').length).toBe(MAX_TURNS);
+    expect(root.querySelectorAll('.insp-transcript .insp-user').length).toBe(MAX_TURNS);
+    expect(root.querySelector('.insp-transcript')!.textContent).not.toContain('reply 0');
+    expect(root.querySelectorAll('.insp-toollog .insp-tool-line').length).toBe(MAX_TURNS - 1);
+  });
+});
+
+describe('redrawing', () => {
+  let frames = 0;
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+    frames = 0;
+    const original = window.requestAnimationFrame;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames += 1;
+      return original(callback);
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('stops when the conversation is idle', () => {
+    const { inspector } = mount();
+    turn(inspector, 0, 100);
+    vi.advanceTimersByTime(1000);
+    frames = 0;
+    vi.advanceTimersByTime(10000);
+    expect(frames).toBe(0);
+  });
+
+  it('redraws a growing bar at a limited rate', () => {
+    const { inspector, root } = mount();
+    inspector.handle({ type: 'pipeline-event', event: 'vad.start', t: 100 });
+    inspector.userTranscript('still talking', false);
+    vi.advanceTimersByTime(200);
+    const width = () => parseFloat((root.querySelector('.insp-bar-user') as HTMLElement).style.width);
+    const before = width();
+    frames = 0;
+    vi.advanceTimersByTime(1000);
+    expect(width()).toBeGreaterThan(before);
+    expect(frames).toBeGreaterThan(5);
+    expect(frames).toBeLessThan(20);
+  });
+
+  it('stops after speech over the agent that never became a turn', () => {
+    const { inspector, root } = mount();
+    turn(inspector, 0, 100);
+    inspector.handle({ type: 'pipeline-event', event: 'bot.start', t: 110 });
+    inspector.handle({ type: 'pipeline-event', event: 'vad.start', t: 111 }); // a cough, no words follow
+    inspector.handle({ type: 'pipeline-event', event: 'vad.stop', t: 111.4 });
+    inspector.handle({ type: 'pipeline-event', event: 'bot.stop', t: 112 });
+    vi.advanceTimersByTime(8000);
+    frames = 0;
+    vi.advanceTimersByTime(10000);
+    expect(frames).toBe(0);
+    expect(root.querySelectorAll('.insp-timeline .insp-row').length).toBe(1);
+  });
+});
+
+describe('saved layout', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    document.body.className = '';
+    document.body.innerHTML = '<div class="server-selection"><select id="server-select"></select></div>';
+  });
+
+  // jsdom does not compute the cascade, so the rules of inspector.css are matched by hand:
+  // the selector is hidden when a rule that sets "display: none" matches it.
+  const hidingRules = Array.from(inspectorCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g))
+    .filter(([, , declarations]) => /display:\s*none/.test(declarations))
+    .flatMap(([, selectors]) => selectors.split(',').map((selector) => selector.trim()))
+    .filter((selector) => !selector.includes('::') && !selector.startsWith('@'));
+  const selectorDisplay = () => {
+    const selector = document.querySelector('.server-selection')!;
+    return hidingRules.some((rule) => selector.matches(rule)) ? 'none' : 'shown';
+  };
+
+  it('keeps the server selector after a reload with the inspector layout saved', () => {
+    applyLayout(document.body, localStorage, true); // an earlier session showed the inspector
+    document.body.className = ''; // reload
+
+    restoreLayout(document.body, localStorage);
+    expect(document.body.classList.contains('inspector')).toBe(true);
+    expect(selectorDisplay()).not.toBe('none'); // disconnected: the user can still choose a server
+
+    setConnected(document.body, true);
+    expect(selectorDisplay()).toBe('none');
+
+    setConnected(document.body, false); // disconnected, or the connection failed
+    expect(selectorDisplay()).not.toBe('none');
+  });
+
+  it('forgets the layout when the server reports no events', () => {
+    applyLayout(document.body, localStorage, true);
+    applyLayout(document.body, localStorage, false);
+    expect(document.body.classList.contains('inspector')).toBe(false);
+    document.body.className = '';
+    restoreLayout(document.body, localStorage);
+    expect(document.body.classList.contains('inspector')).toBe(false);
+  });
+});

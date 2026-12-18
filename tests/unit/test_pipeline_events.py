@@ -35,11 +35,13 @@ from pipecat.frames.frames import (
 )
 from pipecat.observers.base_observer import FramePushed
 from pipecat.processors.frame_processor import FrameDirection
+from pipecat.processors.frameworks.rtvi import RTVIProcessor
 
 from nemo_voice_agent.pipecat.processors.frameworks import pipeline_events
 from nemo_voice_agent.pipecat.processors.frameworks.pipeline_events import (
     PipelineEventObserver,
     create_pipeline_info_action,
+    registered_tool_names,
 )
 from nemo_voice_agent.pipecat.services.nemo.turn_taking import NeMoTurnTakingService
 
@@ -47,9 +49,13 @@ from nemo_voice_agent.pipecat.services.nemo.turn_taking import NeMoTurnTakingSer
 DOWN = FrameDirection.DOWNSTREAM
 
 
-class _Rtvi:
+class _Rtvi(RTVIProcessor):
+    """A real RTVI processor that records server messages and sends nothing else."""
+
     def __init__(self):
+        super().__init__()
         self.sent = []
+        self.push_transport_message = AsyncMock()
 
     async def send_server_message(self, payload):
         self.sent.append(payload)
@@ -110,6 +116,30 @@ def test_a_decision_without_a_turn_taking_report_still_ends_the_turn(monkeypatch
         assert rtvi.events() == ["eot.decision"]
         assert rtvi.sent[0]["source"] == "end_of_turn"
         assert rtvi.sent[0]["vad_stop_to_decision_ms"] is None
+
+    asyncio.run(run())
+
+
+def test_a_turn_that_ends_before_its_vad_stop_reports_no_wait(monkeypatch):
+    """The VAD stop of the previous turn must not count as the wait of this one."""
+
+    async def run():
+        observer, rtvi, clock = _observer(monkeypatch)
+        for frame in [
+            VADUserStartedSpeakingFrame(),
+            UserStartedSpeakingFrame(),
+            VADUserStoppedSpeakingFrame(),
+            UserStoppedSpeakingFrame(),
+        ]:
+            await _push(observer, frame, clock)
+        clock.now += 25  # a long pause between the turns
+        observer.on_turn_taking_event({"event": "eot.endpoint", "source": "asr_eou"})
+        for frame in [VADUserStartedSpeakingFrame(), UserStartedSpeakingFrame(), UserStoppedSpeakingFrame()]:
+            await _push(observer, frame, clock)
+        first, second = [message for message in rtvi.sent if message["event"] == "eot.decision"]
+        assert first["vad_stop_to_decision_ms"] == 1000
+        assert second["source"] == "asr_eou"
+        assert second["vad_stop_to_decision_ms"] is None
 
     asyncio.run(run())
 
@@ -181,6 +211,47 @@ def test_tool_calls_are_timed_and_shortened(monkeypatch):
         assert len(failed["error"]) == 160
 
     asyncio.run(run())
+
+
+def test_a_failed_or_missing_result_is_not_a_success(monkeypatch):
+    async def run():
+        observer, rtvi, clock = _observer(monkeypatch)
+        results = [
+            {"success": False, "message": "Speed remains unchanged"},  # a tool that reports failure this way
+            {"success": False},
+            None,  # Pipecat sends no result when a call times out
+            {"success": True, "message": "Speed set"},
+            "plain text",
+        ]
+        for index, result in enumerate(results):
+            await _push(observer, FunctionCallInProgressFrame("tool_a", f"call-{index}", {}), clock)
+            await _push(observer, FunctionCallResultFrame("tool_a", f"call-{index}", {}, result), clock)
+        ends = [message for message in rtvi.sent if message["event"] == "tool.end"]
+        assert [end["ok"] for end in ends] == [False, False, False, True, True]
+        assert ends[0]["error"] == "Speed remains unchanged"
+        assert ends[1]["error"] == "the tool reported a failure"
+        assert "timed out" in ends[2]["error"]
+        assert "error" not in ends[3]
+
+    asyncio.run(run())
+
+
+def test_tool_names_cover_every_registered_tool():
+    """Tools that a component such as the TTS service registers are part of the list."""
+
+    def tool_get_city_weather():
+        pass
+
+    def tool_tts_set_speed():
+        pass
+
+    schema = SimpleNamespace(
+        standard_tools=[tool_tts_set_speed, tool_get_city_weather, SimpleNamespace(name="tool_x")]
+    )
+    names = registered_tool_names(SimpleNamespace(tools=schema))
+    assert names == ["tool_tts_set_speed", "tool_get_city_weather", "tool_x"]
+    assert registered_tool_names(SimpleNamespace(tools=object())) == []  # no tools were set
+    assert registered_tool_names(None) == []
 
 
 def test_a_cancelled_tool_call_ends(monkeypatch):

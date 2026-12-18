@@ -129,14 +129,15 @@ server config and reconnect. The page then shows four panels:
 
 - **Pipeline strip:** the ASR, diarization, end-of-turn, LLM, and TTS models and the registered tools. A stage
   lights up while it works.
-- **Live transcript:** user and agent text, with ignored backchannels and barge-ins marked.
+- **Live transcript:** user and agent text, with ignored backchannels and barge-ins marked. When the speaker
+  changes inside a turn, each part carries the label of its speaker.
 - **Turn timeline:** one row for each user turn, with the user speech, every end-of-turn check, the tool calls,
   and the agent audio on a shared time axis. The number on the right is the response time of the turn, and
   the header shows the median.
 - **Tool calls:** every call with its main arguments, its duration, and whether it succeeded.
 
 With `inspector.enabled: false`, which is the default, the page keeps its plain layout. Press `l` to show or
-hide the debug log under the inspector.
+hide the debug log under the inspector. The **Server** dropdown stays visible until a connection is up.
 
 ### How It Works
 
@@ -160,13 +161,14 @@ not distort the timeline.
 | `backchannel.ignored` | `text` | Speech during the agent reply matched a backchannel phrase and did not interrupt |
 | `barge_in` | none | The user started a turn while the agent audio was playing |
 | `tool.start` | `id`, `name`, `arguments` | A tool call started |
-| `tool.end` | `id`, `name`, `ms`, `ok`, optional `error`, `cancelled`, `browser` | The call returned, failed, or was cancelled by an interruption |
+| `tool.end` | `id`, `name`, `ms`, `ok`, optional `error`, `cancelled`, `browser` | The call returned, failed, or was cancelled by an interruption. `ok` is false for a result with an `error` entry, for `success: false`, and for a missing result, which is what a timeout produces |
 | `bot.start`, `bot.stop` | none | The agent audio started or stopped |
 
 After `bot-ready`, the client sends the `pipeline-info` request. The reply names the models and the tools, and
 `enabled` tells the client whether to show the inspector.
 
-To report events from your own server, create the observer, add it to the `observers` of the pipeline worker,
+`PipelineEventObserver` extends the `RTVIObserver` of the project. To report events from your own server, pass
+it to the `observers` of the pipeline worker in place of the `RTVIObserver`, not next to it,
 bind `turn_taking.event_callback` to `observer.on_turn_taking_event`, and register
 `create_pipeline_info_action(observer)` with the other client-message handlers. The example server shows the
 wiring.
@@ -181,7 +183,17 @@ wiring.
 - Events carry the text of ignored backchannels and the arguments of tool calls. Every argument value is cut to
   160 characters, and tool results are not sent. Leave the inspector off when the client must not receive
   them.
-- The inspector keeps the last 40 turns.
+- The inspector keeps the last 40 turns. An older turn leaves the page with its transcript and tool entries.
+
+### Client Tests
+
+The inspector has regression tests that run in Node.js with jsdom:
+
+```bash
+cd examples/generic_voice_agent/client
+npm install
+npm test
+```
 
 ## Non-Browser Client
 

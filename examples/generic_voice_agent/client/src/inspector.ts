@@ -13,6 +13,7 @@ interface Span { start: number; end: number | null }
 interface Check { t: number; complete: boolean; ms: number | null }
 interface Tool { id: string; label: string; start: number; end: number | null; ok: boolean; ms: number | null; cancelled: boolean }
 interface Ignored { start: number; end: number | null; text: string }
+export interface Segment { speaker: string | null; text: string }
 
 interface Turn {
   id: number;
@@ -30,6 +31,59 @@ interface Turn {
   latencyMs: number | null;
   row: HTMLElement | null;
   bubble: HTMLElement | null;
+  /** What each speaker said, in order. One turn can hold several speakers. */
+  segments: Segment[];
+  /** Transcript and tool log entries of this turn: agent replies, notes, tool calls. */
+  nodes: HTMLElement[];
+}
+
+/** Turns kept on the page. Older turns leave with their transcript and tool entries. */
+export const MAX_TURNS = 40;
+const LAYOUT_KEY = 'nemo-inspector';
+
+/**
+ * Split a transcript into what each speaker said. With diarization, one transcript can carry
+ * several tags: "<speaker_0> Good morning, <speaker_1> Bob!".
+ */
+export function parseSegments(raw: string): Segment[] {
+  const segments: Segment[] = [];
+  const tag = /<speaker_(\d+)>/g;
+  let speaker: string | null = null;
+  let from = 0;
+  const add = (piece: string) => {
+    const text = piece.replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    const last = segments[segments.length - 1];
+    if (last && last.speaker === speaker) last.text += ` ${text}`;
+    else segments.push({ speaker, text });
+  };
+  for (let match = tag.exec(raw); match; match = tag.exec(raw)) {
+    add(raw.slice(from, match.index));
+    speaker = match[1];
+    from = tag.lastIndex;
+  }
+  add(raw.slice(from));
+  return segments;
+}
+
+/** On page load: keep the layout of the last session until the server answers again. */
+export function restoreLayout(body: HTMLElement, storage: Storage): void {
+  body.classList.toggle('inspector', storage.getItem(LAYOUT_KEY) === '1');
+}
+
+/** The server said whether it reports pipeline events. */
+export function applyLayout(body: HTMLElement, storage: Storage, enabled: boolean): void {
+  body.classList.toggle('inspector', enabled);
+  if (enabled) storage.setItem(LAYOUT_KEY, '1');
+  else storage.removeItem(LAYOUT_KEY);
+}
+
+/**
+ * The inspector layout hides the server selector only while connected. Disconnected, also
+ * after a reload or a failed connection, the user must be able to choose a server.
+ */
+export function setConnected(body: HTMLElement, connected: boolean): void {
+  body.classList.toggle('connected', connected);
 }
 
 const STAGES = ['asr', 'diar', 'turn', 'llm', 'tts', 'tools'] as const;
@@ -65,6 +119,10 @@ export class Inspector {
   private agentBubble: HTMLElement | null = null;
   private agentText = '';
   private frame = 0;
+  private ticker: number | null = null;
+  private redrawAll = false;
+  /** Entries shown before the first turn, such as the greeting. They leave with the first expired turn. */
+  private unowned: HTMLElement[] = [];
   /** Set by the server's reply; until then, and on a server without events, nothing is drawn. */
   private active = false;
 
@@ -143,7 +201,10 @@ export class Inspector {
     set('turn', eot);
     set('llm', shortModel(info.llm));
     set('tts', shortModel(info.tts));
-    set('tools', tools.length ? tools.map((name) => name.replace(/^tool_/, '')).join(', ') : 'off');
+    const toolNames = tools.map((name) => name.replace(/^tool_/, ''));
+    set('tools', !tools.length ? 'off' : tools.length <= 2 ? toolNames.join(', ') : `${tools.length} tools`);
+    const toolChip = this.chips.get('tools');
+    if (toolChip) toolChip.title = toolNames.join(', ');
   }
 
   /** The server does not report pipeline events. */
@@ -154,6 +215,9 @@ export class Inspector {
 
   public clear(): void {
     this.turns = [];
+    this.unowned = [];
+    if (this.ticker !== null) window.clearTimeout(this.ticker);
+    this.ticker = null;
     this.pending = null;
     this.botSpeaking = false;
     this.agentBubble = null;
@@ -175,7 +239,8 @@ export class Inspector {
   public userTranscript(raw: string, final: boolean): void {
     if (!this.active) return;
     if (/^\(.*\)$/.test(raw.trim())) return; // an ignored backchannel; drawn from its own event
-    const tag = raw.match(/<speaker_(\d+)>/);
+    const tagged = parseSegments(raw);
+    const tag = tagged.some((segment) => segment.speaker !== null);
     const body = raw.replace(/<speaker_\d+>\s*/g, '');
     if (!body.trim()) return;
     this.pulse('asr');
@@ -188,6 +253,7 @@ export class Inspector {
       turn = this.listeningTurn(false)
         ?? (last && !last.finalized && !last.agent.length && !last.tools.length ? last : this.newTurn());
       turn.text = body.trim();
+      turn.segments = tagged;
       turn.finalized = true;
     } else {
       turn = this.pending ?? this.listeningTurn(true)!;
@@ -198,8 +264,9 @@ export class Inspector {
       if (tag) turn.partial = body;
       else if (!repeats) turn.partial += body;
       turn.text = turn.partial.trim();
+      turn.segments = tag ? tagged : [{ speaker: turn.speaker, text: turn.text }];
     }
-    if (tag) turn.speaker = tag[1];
+    if (tag) turn.speaker = tagged.find((segment) => segment.speaker !== null)!.speaker;
     if (turn !== this.pending) this.showBubble(turn);
     this.schedule();
   }
@@ -212,16 +279,39 @@ export class Inspector {
       this.transcript.append(turn.bubble);
       this.agentBubble = null;
     }
+    const segments = turn.segments.length ? turn.segments : [{ speaker: turn.speaker, text: turn.text }];
     const who = turn.bubble.querySelector('.insp-who') as HTMLElement;
-    who.textContent = this.speakerName(turn);
-    who.dataset.speaker = turn.speaker ?? '0';
-    (turn.bubble.querySelector('.insp-text') as HTMLElement).textContent = turn.text;
+    who.textContent = this.speakerLabel(segments[0].speaker ?? turn.speaker);
+    who.dataset.speaker = segments[0].speaker ?? turn.speaker ?? '0';
+    // A change of speaker inside the turn gets its own label in front of what that speaker said.
+    const text = turn.bubble.querySelector('.insp-text') as HTMLElement;
+    text.textContent = '';
+    segments.forEach((segment, index) => {
+      if (index > 0) {
+        const label = el('span', 'insp-who insp-who-inline', this.speakerLabel(segment.speaker));
+        label.dataset.speaker = segment.speaker ?? '0';
+        text.append(' ', label, ' ');
+      }
+      text.append(segment.text);
+    });
     turn.bubble.classList.toggle('insp-partial', !turn.finalized);
     this.scrollTranscript();
   }
 
+  private speakerLabel(speaker: string | null): string {
+    return speaker != null ? `Speaker ${speaker}` : 'User';
+  }
+
+  /** Label of a timeline row: every speaker of the turn. */
   private speakerName(turn: Turn): string {
-    return turn.speaker != null ? `Speaker ${turn.speaker}` : 'User';
+    const speakers = [...new Set(turn.segments.map((segment) => segment.speaker).filter((x) => x !== null))];
+    return speakers.length > 1 ? `Speakers ${speakers.join(', ')}` : this.speakerLabel(turn.speaker);
+  }
+
+  /** Attach a transcript or tool log entry to the turn it belongs to, so that it expires with it. */
+  private own(node: HTMLElement, turn: Turn | null = this.respondingTurn() ?? this.turns[this.turns.length - 1] ?? null): void {
+    if (turn) turn.nodes.push(node);
+    else this.unowned.push(node);
   }
 
   public agentStarted(): void {
@@ -235,6 +325,7 @@ export class Inspector {
       this.agentBubble = el('div', 'insp-line insp-agent');
       this.agentBubble.append(el('span', 'insp-who', 'Agent'), el('span', 'insp-text'));
       this.transcript.append(this.agentBubble);
+      this.own(this.agentBubble);
       this.agentText = '';
     }
     this.agentText += (this.agentText && !/^\s/.test(text) ? ' ' : '') + text;
@@ -243,7 +334,9 @@ export class Inspector {
   }
 
   private note(text: string, cls: string): void {
-    this.transcript.append(el('div', `insp-note ${cls}`, text));
+    const node = el('div', `insp-note ${cls}`, text);
+    this.transcript.append(node);
+    this.own(node);
     this.scrollTranscript();
   }
 
@@ -328,6 +421,7 @@ export class Inspector {
         const label = this.toolLabel(event.name, event.arguments || {});
         turn.tools.push({ id: event.id, label, start: t, end: null, ok: true, ms: null, cancelled: false });
         const line = el('div', 'insp-tool-line insp-running');
+        this.own(line, turn);
         line.dataset.id = event.id;
         line.append(el('span', 'insp-tool-name', label), el('span', 'insp-tool-ms', '…'));
         this.toolLog.append(line);
@@ -390,6 +484,7 @@ export class Inspector {
     return {
       id: this.nextId++, speaker: null, text: '', partial: '', finalized: false, speech: [], checks: [],
       decision: null, tools: [], agent: [], ignored: [], bargeAt: null, latencyMs: null, row: null, bubble: null,
+      segments: [], nodes: [],
     };
   }
 
@@ -399,13 +494,30 @@ export class Inspector {
     this.turns.push(this.pending);
     this.showBubble(this.pending);
     this.pending = null;
+    this.trim();
   }
 
   private newTurn(): Turn {
     const turn = this.makeTurn();
     this.turns.push(turn);
-    while (this.turns.length > 40) this.turns.shift()?.row?.remove();
+    this.trim();
     return turn;
+  }
+
+  /** Keep the latest MAX_TURNS turns. An expired turn takes its transcript and tool entries along. */
+  private trim(): void {
+    while (this.turns.length > MAX_TURNS) {
+      this.removeNodes(this.turns.shift()!);
+      this.unowned.forEach((node) => node.remove());
+      this.unowned = [];
+    }
+  }
+
+  private removeNodes(turn: Turn): void {
+    turn.row?.remove();
+    turn.bubble?.remove();
+    turn.nodes.forEach((node) => node.remove());
+    if (this.agentBubble && !this.agentBubble.isConnected) this.agentBubble = null;
   }
 
   /** The turn the user is still speaking in (no end-of-turn decision yet). */
@@ -416,8 +528,7 @@ export class Inspector {
   }
 
   private dropTurn(turn: Turn): void {
-    turn.row?.remove();
-    turn.bubble?.remove();
+    this.removeNodes(turn);
     this.turns = this.turns.filter((x) => x !== turn);
   }
 
@@ -454,24 +565,49 @@ export class Inspector {
     return performance.now() / 1000 + (this.clockOffset ?? 0);
   }
 
-  private schedule(): void {
+  private static open(turn: Turn): boolean {
+    return [...turn.speech, ...turn.agent, ...turn.tools].some((s) => s.end === null);
+  }
+
+  /** Something on the page still changes with time: a bar that grows, or speech that may yet be dropped. */
+  private moving(): boolean {
+    return !!this.pending || this.turns.some((x) => Inspector.open(x)
+      || (!x.decision && !x.text && !x.tools.length && x.speech.length > 0));
+  }
+
+  /**
+   * Draw on the next animation frame. An event redraws every row. While bars grow, only the
+   * rows that grow are redrawn, about fifteen times a second, and drawing stops when nothing moves.
+   */
+  private schedule(everything = true): void {
+    this.redrawAll = this.redrawAll || everything;
     if (this.frame) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
-      this.render();
-      const live = this.turns.some((x) => [...x.speech, ...x.agent, ...x.tools].some((s) => s.end === null));
-      if (live || this.pending) this.schedule();
+      const everyRow = this.redrawAll;
+      this.redrawAll = false;
+      this.render(everyRow);
+      if (this.moving() && this.ticker === null) {
+        this.ticker = window.setTimeout(() => {
+          this.ticker = null;
+          this.schedule(false);
+        }, 60);
+      }
     });
   }
 
-  private render(): void {
+  private render(everyRow: boolean): void {
     const now = this.now();
+    // Speech over the agent that became neither a turn nor a backchannel, such as a cough.
+    if (this.pending && this.pending.speech.length
+      && this.pending.speech.every((s) => s.end !== null && now - s.end > 4)) this.pending = null;
     // Noise that opened a VAD segment but never became words does not get a row.
     this.turns
       .filter((x) => !x.decision && !x.text && !x.tools.length && x.speech.length
         && x.speech.every((s) => s.end !== null && now - s.end > 4))
       .forEach((x) => this.dropTurn(x));
     for (const turn of this.turns) {
+      if (!everyRow && turn.row && !Inspector.open(turn)) continue;
       const points = [
         ...turn.speech.flatMap((s) => [s.start, s.end ?? now]),
         ...turn.agent.flatMap((s) => [s.start, s.end ?? now]),

@@ -21,7 +21,7 @@ import {
 import {
   WebSocketTransport
 } from "@pipecat-ai/websocket-transport";
-import { Inspector } from './inspector';
+import { Inspector, applyLayout, restoreLayout, setConnected } from './inspector';
 import './inspector.css';
 
 class WebsocketClientApp {
@@ -79,7 +79,7 @@ class WebsocketClientApp {
     const inspectorRoot = document.getElementById('inspector');
     if (inspectorRoot) this.inspector = new Inspector(inspectorRoot);
     // Keep the layout of the last session until the server answers again.
-    if (localStorage.getItem('nemo-inspector') === '1') document.body.classList.add('inspector');
+    restoreLayout(document.body, localStorage);
     // "l" shows or hides the debug log under the inspector.
     window.addEventListener('keydown', (event) => {
       if (event.key === 'l' && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -105,9 +105,7 @@ class WebsocketClientApp {
     const enabled = !!info && typeof info === 'object' && info.enabled === true;
     if (enabled) this.inspector.hello(info);
     else this.inspector.disable();
-    document.body.classList.toggle('inspector', enabled);
-    if (enabled) localStorage.setItem('nemo-inspector', '1');
-    else localStorage.removeItem('nemo-inspector');
+    applyLayout(document.body, localStorage, enabled);
   }
 
   /**
@@ -187,6 +185,7 @@ class WebsocketClientApp {
     if (this.statusSpan) {
       this.statusSpan.textContent = status;
     }
+    setConnected(document.body, status === 'Connected');
     this.log(`Status: ${status}`);
   }
 

@@ -36,6 +36,7 @@ from nemo_voice_agent.pipecat.bot_server import (
 from nemo_voice_agent.pipecat.processors.frameworks.pipeline_events import (
     PipelineEventObserver,
     create_pipeline_info_action,
+    registered_tool_names,
 )
 from nemo_voice_agent.pipecat.processors.frameworks.rtvi import RTVIObserver
 from nemo_voice_agent.pipecat.processors.frameworks.rtvi_actions import (
@@ -148,12 +149,14 @@ async def run_bot_websocket(host: str, port: int):
         OmegaConf.to_container(browser_options, resolve=True) if browser_options is not None else None,
         context=context,
     )
-    registered_tools = []
     if server_config.llm.get("enable_tool_calling", False):
         logger.info("Tool calling enabled; registering initial tools...")
-        tools = [tool_get_city_weather, *browser_tools.tools]
-        register_direct_tools_to_llm(llm=llm, context=context, tool_mixins=[tts], tools=tools)
-        registered_tools = [tool.__name__ for tool in tools]
+        register_direct_tools_to_llm(
+            llm=llm,
+            context=context,
+            tool_mixins=[tts],
+            tools=[tool_get_city_weather, *browser_tools.tools],
+        )
         resettable.append(browser_tools)
         # With ``browser.warm_start``, launch the browser in the background so that startup
         # and the first browser action do not wait for it.
@@ -174,13 +177,14 @@ async def run_bot_websocket(host: str, port: int):
         nemo_turn_taking = turn_config.get("type", "nemo") == "nemo"
         event_observer = PipelineEventObserver(
             rtvi,
+            params=RTVIObserverParams(),
             info={
                 "asr": server_config.stt.get("model"),
                 "diar": server_config.diar.get("model") if diar is not None else None,
                 "end_of_turn": turn_config.get("end_of_turn", "vad") if nemo_turn_taking else "speech_timeout",
                 "llm": server_config.llm.get("model"),
                 "tts": server_config.tts.get("model"),
-                "tools": registered_tools,
+                "tools": registered_tool_names(context),
             },
             tool_details=lambda: (
                 {"browser": browser_tools.session.mode} if getattr(browser_tools.session, "mode", "") else {}
@@ -209,9 +213,9 @@ async def run_bot_websocket(host: str, port: int):
             idle_timeout=None,
         ),
         observers=[
-            RTVIObserver(rtvi, params=RTVIObserverParams()),
+            # The event observer is an RTVIObserver with the pipeline events added.
+            event_observer or RTVIObserver(rtvi, params=RTVIObserverParams()),
             RTVIAudioLoggerObserver(audio_logger=audio_logger),
-            *([event_observer] if event_observer is not None else []),
         ],
         idle_timeout_secs=None,
         cancel_on_idle_timeout=False,

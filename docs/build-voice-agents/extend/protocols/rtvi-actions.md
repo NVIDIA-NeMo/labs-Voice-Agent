@@ -31,10 +31,10 @@ call to `register_client_message_handlers`. For the wire envelope (`client-messa
 > Pipecat 1.0 removed the `RTVIAction` and `RTVIProcessor.register_action()` API. The wire names below survive
 > from that era — the code still calls them "actions" — but they are now plain client-message types.
 
-## The Six Handlers
+## The Shipped Handlers
 
-The shipped handlers cover runtime reset, prompt updates, state initialization and synchronization, and
-result retrieval.
+The shipped handlers cover runtime reset, prompt updates, state initialization and synchronization,
+result retrieval, and the description of the pipeline for the web client.
 
 | Wire Name | Factory | Returns | Registered by |
 | --- | --- | --- | --- |
@@ -44,10 +44,14 @@ result retrieval.
 | `get_scenario_summary` | `create_get_scenario_summary_action` | `actions` and `db_hash` | eval bot |
 | `apply_initialization` | `create_apply_initialization_action` | `success` and `errors` | eval bot |
 | `apply_sync_delta` | `create_apply_sync_delta_action` | `success` and `errors` | eval bot |
+| `pipeline-info` | `create_pipeline_info_action` | `enabled`, plus the models and tools when enabled | example server |
 
-`examples/generic_voice_agent/server/server.py` registers only `reset` — that is all the browser client
-needs. `evaluation/bot_server.py` registers all six, because the evaluation bridge drives the full scenario
-lifecycle over this channel.
+`examples/generic_voice_agent/server/server.py` registers `reset` and `pipeline-info`, which is all the
+browser client needs. It registers `pipeline-info` whether or not the inspector is on: with
+`inspector.enabled: false` the response is `{"enabled": false}`, and the client keeps its plain layout.
+`pipeline-info` comes from `nemo_voice_agent/pipecat/processors/frameworks/pipeline_events.py`; refer to
+[Pipeline Inspector](client-protocol.md#pipeline-inspector). `evaluation/bot_server.py` registers the first
+six handlers of the table, because the evaluation bridge drives the full scenario lifecycle over this channel.
 
 ### reset
 
