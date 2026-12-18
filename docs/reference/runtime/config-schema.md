@@ -343,6 +343,15 @@ limitations, refer to [Browser Tools](../../build-voice-agents/tools/browser-too
 | `highlight` | bool | `false` | Outline the element that `interact` is about to use |
 | `fast_actions` | bool | `false` | Resolve `css=` targets and click with one round trip to the browser |
 
+## inspector
+
+Optional pipeline events for the web client, read by `examples/generic_voice_agent/server/server.py`. Refer to
+[Pipeline Inspector](../../build-voice-agents/extend/protocols/client-protocol.md#pipeline-inspector).
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Report pipeline events to the client, which then shows the inspector |
+
 ## Related
 
 Use these pages for task-oriented configuration guidance and related runtime references.
@@ -353,3 +362,4 @@ Use these pages for task-oriented configuration guidance and related runtime ref
 - [Environment Variables](environment.md) — `SERVER_CONFIG_PATH`, `NVIDIA_API_KEY`, ports
 - [Tool Calling](../../build-voice-agents/tools/tool-calling.md) — what `llm.enable_tool_calling` turns on
 - [Browser Tools](../../build-voice-agents/tools/browser-tools.md) — what the `browser` block turns on
+- [Pipeline Inspector](../../build-voice-agents/extend/protocols/client-protocol.md#pipeline-inspector) — what the `inspector` block turns on

@@ -86,6 +86,11 @@ tts:
     - "*"
     - "<unk>"
 
+# Optional pipeline inspector in the web client: live transcript, turn timeline with response
+# times, and tool calls. Refer to docs/build-voice-agents/extend/protocols/client-protocol.md.
+inspector:
+  enabled: false
+
 # Optional browser tools for the LLM (requires `llm.enable_tool_calling: true`, the `browser`
 # extra, and `python -m playwright install chromium`). Refer to
 # docs/build-voice-agents/tools/browser-tools.md.

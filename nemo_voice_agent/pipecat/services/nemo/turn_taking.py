@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
-from typing import Any, List, Optional, Union
+from typing import Any, Callable, List, Optional, Union
 
 import yaml
 from loguru import logger
@@ -83,9 +83,14 @@ class NeMoTurnTakingService(FrameProcessor):
         multi_speaker_turns: bool = False,
         turn_analyzer: BaseTurnAnalyzer | None = None,
         user_speech_timeout: float = 0.6,
+        event_callback: Callable[[dict], None] | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
+        # Optional listener for turn-taking decisions that no frame shows: end-of-turn checks,
+        # the source of an end-of-turn decision, and ignored backchannels. It is called in the
+        # pipeline, so it must not block.
+        self.event_callback = event_callback
         self._turn_analyzer = turn_analyzer
         self._user_speech_timeout = user_speech_timeout
         self._endpoint_task: asyncio.Task | None = None
@@ -167,6 +172,15 @@ class NeMoTurnTakingService(FrameProcessor):
             raise ValueError(f"Backchannel phrases must be a list, got {type(backchannel_phrases)}")
         logger.info(f"Loaded {len(backchannel_phrases)} backchannel phrases from file: {backchannel_phrases}")
         return backchannel_phrases
+
+    def _emit(self, event: str, **fields) -> None:
+        """Report a decision to ``event_callback``. The listener must return at once."""
+        if self.event_callback is None:
+            return
+        try:
+            self.event_callback({"event": event, **fields})
+        except Exception:
+            logger.exception("Turn-taking event listener failed")
 
     def reset(self):
         """
@@ -274,6 +288,7 @@ class NeMoTurnTakingService(FrameProcessor):
     async def _handle_backchannel_text(self, text: str):
         # ignore the backchannel string while bot is speaking
         # push the backchannel string upstream, not downstream
+        self._emit("backchannel.ignored", text=self.clean_text(text))
         await self.push_frame(
             TranscriptionFrame(
                 text=f"({text})",
@@ -375,6 +390,7 @@ class NeMoTurnTakingService(FrameProcessor):
                 logger.debug(f"Backchannel detected while bot is speaking: `{text_segment}`")
                 # push the backchannel string upstream, not downstream
                 curr_text = str(self._user_speaking_buffer + text_segment)
+                self._emit("backchannel.ignored", text=self.clean_text(curr_text))
                 self._clear_utterance()
                 if self._audio_logger:
                     if self._audio_logger.staged_metadata is None:
@@ -568,6 +584,7 @@ class NeMoTurnTakingService(FrameProcessor):
                 state, metrics = await self._turn_analyzer.analyze_end_of_turn()
                 if metrics is not None:
                     inference_ms = metrics.e2e_processing_time_ms
+                self._emit("eot.check", complete=state == EndOfTurnState.COMPLETE, inference_ms=inference_ms)
                 if state == EndOfTurnState.COMPLETE:
                     source = "smart_turn_v3"
                 else:
@@ -585,6 +602,7 @@ class NeMoTurnTakingService(FrameProcessor):
         def elapsed_ms(start: float | None):
             return round((decided_at - start) * 1000, 3) if start is not None else None
 
+        self._emit("eot.endpoint", source=source, inference_ms=inference_ms)
         logger.info(
             "NeMo endpoint {}",
             json.dumps(
@@ -627,6 +645,7 @@ class NeMoTurnTakingService(FrameProcessor):
                     logger.debug(
                         f"[TurnTakingService] Saved backchannel audio (VAD stopped): {self._user_speaking_buffer}"
                     )
+                self._emit("backchannel.ignored", text=self.clean_text(self._user_speaking_buffer))
 
                 await self.push_frame(
                     TranscriptionFrame(

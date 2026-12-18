@@ -75,20 +75,28 @@ The following table summarizes the custom request types registered by the exampl
 | `t` | Arguments | Response `d` | Registered by |
 | --- | --- | --- | --- |
 | `reset` | none | `true` or `false` | example server and eval bot |
+| `pipeline-info` | none | `enabled`, plus the models and tools when enabled | example server |
 | `update_system_prompt` | `prompt`, `tools`, `add_suffix`, `tool_domain` | `true` or `false` | eval bot |
 | `get_context_history` | none | `context` | eval bot |
 | `get_scenario_summary` | `include_db` | `actions`, `db_hash`, optional `db` | eval bot |
 | `apply_initialization` | `domain`, `shared_state_init`, `actions` | `success`, `errors` | eval bot |
 | `apply_sync_delta` | `domain`, `delta` | `success`, `errors` | eval bot |
 
-`examples/generic_voice_agent/server/server.py` registers `reset` only. `evaluation/bot_server.py` registers
-all six. There is no schema or defaults layer on this path: every handler reads arguments with
+`examples/generic_voice_agent/server/server.py` registers `reset` and `pipeline-info`. `evaluation/bot_server.py`
+registers the six types that the table marks with eval bot. There is no schema or defaults layer on this path: every handler reads arguments with
 `arguments.get(name, default)`, so unknown keys are ignored and missing keys fall back silently.
 
 ### reset
 
 Send `"d": {}`. Response `d` is `true` on success or `false` on failure. On success, the example
 server has queued a fresh opening turn. The evaluation bot resets its context and services without queuing a turn.
+
+### pipeline-info
+
+Send `"d": {}`. When the server config sets `inspector.enabled: true`, response `d` is
+`{"enabled": true, "t": <server clock>, "asr", "diar", "end_of_turn", "llm", "tts", "tools"}`. Otherwise it is
+`{"enabled": false}`. Refer to
+[Pipeline Inspector](../../build-voice-agents/extend/protocols/client-protocol.md#pipeline-inspector).
 
 ### update_system_prompt
 
@@ -196,6 +204,7 @@ The bot also pushes unsolicited messages that the evaluation bridge monitors. Th
 | --- | --- | --- |
 | `bot-ready` | Pipecat's ready payload | Answer to the `client-ready` handshake. |
 | `server-message` | `type` = `action-applied`, plus `action` and `tool_domain` | `WriteScenarioTool._record_action` in `nemo_voice_agent/evaluation/tools/_write_tool_base.py` |
+| `server-message` | `type` = `pipeline-event`, plus `event`, `t`, and the fields of the event | `PipelineEventObserver` in `nemo_voice_agent/pipecat/processors/frameworks/pipeline_events.py`, when `inspector.enabled` is true |
 | `server-message` | `text` containing `<exit>` or `<final_response>` markers | The RTVI control tools in `nemo_voice_agent/evaluation/tools/rtvi_control.py` |
 
 The bridge also uses two Pipecat built-ins on the outbound path. The `client-ready` handshake awaits

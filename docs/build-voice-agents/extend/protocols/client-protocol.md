@@ -91,8 +91,9 @@ keys. Two exchanges matter to every client:
    a raised exception. Dispatch is installed by `register_client_message_handlers` in
    `nemo_voice_agent/pipecat/processors/frameworks/rtvi_actions.py`.
 
-The example server registers one custom type, `reset`. It restores the initial conversation context
-and starts the opening turn on the same WebSocket connection. The evaluation bots register five more types. Refer to
+The example server registers two custom types. `reset` restores the initial conversation context
+and starts the opening turn on the same WebSocket connection. `pipeline-info` describes the pipeline for the
+[Pipeline Inspector](#pipeline-inspector). The evaluation bots register five more types. Refer to
 [RTVI Control Plane](rtvi-actions.md) and [RTVI Message Reference](../../../reference/runtime/rtvi-messages.md).
 
 Server-to-client event messages (`user-transcription`, `bot-transcription`, `bot-llm-text`,
@@ -120,6 +121,81 @@ Run it with `npm install && npm run dev`. The dev server listens on port 5173 on
 proxies `/connect` to `http://0.0.0.0:7860`. The demo page has a **Server** dropdown. Leave it on
 "WebSocket Server", which points at port 7860. Startup details are in the
 [Quickstart](../../../get-started/quickstart.md).
+
+## Pipeline Inspector
+
+The browser client can draw what the pipeline is doing while you talk. Set `inspector.enabled: true` in the
+server config and reconnect. The page then shows four panels:
+
+- **Pipeline strip:** the ASR, diarization, end-of-turn, LLM, and TTS models and the registered tools. A stage
+  lights up while it works.
+- **Live transcript:** user and agent text, with ignored backchannels and barge-ins marked. When the speaker
+  changes inside a turn, each part carries the label of its speaker.
+- **Turn timeline:** one row for each user turn, with the user speech, every end-of-turn check, the tool calls,
+  and the agent audio on a shared time axis. The number on the right is the response time of the turn, and
+  the header shows the median.
+- **Tool calls:** every call with its main arguments, its duration, and whether it succeeded.
+
+With `inspector.enabled: false`, which is the default, the page keeps its plain layout. Press `l` to show or
+hide the debug log under the inspector. The **Server** dropdown stays visible until a connection is up.
+
+### How It Works
+
+`PipelineEventObserver` in `nemo_voice_agent/pipecat/processors/frameworks/pipeline_events.py` watches the frames
+of the pipeline and sends one RTVI `server-message` for each event. It never changes a frame. The decisions of
+`NeMoTurnTakingService` that no frame shows reach the observer through the `event_callback` of the service.
+Each message has this form:
+
+```json
+{ "type": "pipeline-event", "event": "tool.end", "t": 5123.42, "id": "call_1", "name": "tool_browser", "ms": 1307, "ok": true }
+```
+
+`t` is the monotonic clock of the server in seconds. The client places events by `t`, so network delay does
+not distort the timeline.
+
+| `event` | Other fields | Meaning |
+| --- | --- | --- |
+| `vad.start`, `vad.stop` | none | The voice activity detector opened or closed a speech segment |
+| `eot.check` | `complete`, `inference_ms` | The end-of-turn model judged the speech so far |
+| `eot.decision` | `source`, `inference_ms`, `vad_stop_to_decision_ms` | The user turn ended |
+| `backchannel.ignored` | `text` | Speech during the agent reply matched a backchannel phrase and did not interrupt |
+| `barge_in` | none | The user started a turn while the agent audio was playing |
+| `tool.start` | `id`, `name`, `arguments` | A tool call started |
+| `tool.end` | `id`, `name`, `ms`, `ok`, optional `error`, `cancelled`, `browser` | The call returned, failed, or was cancelled by an interruption. `ok` is false for a result with an `error` entry, for `success: false`, and for a missing result, which is what a timeout produces |
+| `bot.start`, `bot.stop` | none | The agent audio started or stopped |
+
+After `bot-ready`, the client sends the `pipeline-info` request. The reply names the models and the tools, and
+`enabled` tells the client whether to show the inspector.
+
+`PipelineEventObserver` extends the `RTVIObserver` of the project. To report events from your own server, pass
+it to the `observers` of the pipeline worker in place of the `RTVIObserver`, not next to it,
+bind `turn_taking.event_callback` to `observer.on_turn_taking_event`, and register
+`create_pipeline_info_action(observer)` with the other client-message handlers. The example server shows the
+wiring.
+
+### Limitations
+
+- The response time runs from the end of the user speech, as the voice activity detector reports it, to the
+  first agent audio that leaves the server. It does not include the network or the audio buffer of the
+  browser.
+- `eot.check` and the `source` of `eot.decision` come from `NeMoTurnTakingService`. With
+  `turn_taking.type: speech_timeout`, the timeline shows the end of each turn without them.
+- Events carry the text of ignored backchannels and the arguments of tool calls. Every argument value is cut to
+  160 characters, and tool results are not sent. Leave the inspector off when the client must not receive
+  them.
+- The inspector keeps the last 40 turns. An older turn leaves the page with its transcript and tool entries.
+- When the connection drops, the bars that were still growing end at that moment, a running tool call is shown
+  as disconnected, and the events of the next session start new rows.
+
+### Client Tests
+
+The inspector has regression tests that run in Node.js with jsdom:
+
+```bash
+cd examples/generic_voice_agent/client
+npm install
+npm test
+```
 
 ## Non-Browser Client
 

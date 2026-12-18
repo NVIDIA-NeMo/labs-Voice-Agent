@@ -21,6 +21,8 @@ import {
 import {
   WebSocketTransport
 } from "@pipecat-ai/websocket-transport";
+import { Inspector, applyLayout, restoreLayout, setConnected } from './inspector';
+import './inspector.css';
 
 class WebsocketClientApp {
   private rtviClient: PipecatClient | null = null;
@@ -47,6 +49,8 @@ class WebsocketClientApp {
   private currentUserMessage: string = '';
   /** ISO time for the active user row (set when the row is pre-allocated). */
   private currentUserUtteranceIso: string = '';
+  /** Pipeline inspector; shown when the server answers the "pipeline-info" request. */
+  private inspector: Inspector | null = null;
 
   // Server configurations
   private readonly serverConfigs = {
@@ -71,6 +75,37 @@ class WebsocketClientApp {
 
     this.setupDOMElements();
     this.setupEventListeners();
+
+    const inspectorRoot = document.getElementById('inspector');
+    if (inspectorRoot) this.inspector = new Inspector(inspectorRoot);
+    // Keep the layout of the last session until the server answers again.
+    restoreLayout(document.body, localStorage);
+    // "l" shows or hides the debug log under the inspector.
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'l' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        document.body.classList.toggle('show-log');
+      }
+    });
+  }
+
+  /**
+   * Ask the server what the pipeline is made of. The inspector shows only when the server
+   * reports pipeline events (`inspector.enabled` in the server config); otherwise the client
+   * keeps its plain layout.
+   */
+  private async requestInspectorInfo(): Promise<void> {
+    if (!this.rtviClient || !this.inspector) return;
+    let info: any = null;
+    try {
+      const result: any = await this.rtviClient.sendClientRequest('pipeline-info', {});
+      info = result?.d ?? result;
+    } catch {
+      info = null; // a server without the request answers with an error
+    }
+    const enabled = !!info && typeof info === 'object' && info.enabled === true;
+    if (enabled) this.inspector.hello(info);
+    else this.inspector.disable();
+    applyLayout(document.body, localStorage, enabled);
   }
 
   /**
@@ -150,6 +185,8 @@ class WebsocketClientApp {
     if (this.statusSpan) {
       this.statusSpan.textContent = status;
     }
+    setConnected(document.body, status === 'Connected');
+    if (status !== 'Connected') this.inspector?.disconnected();
     this.log(`Status: ${status}`);
   }
 
@@ -262,6 +299,10 @@ class WebsocketClientApp {
           onBotReady: (data) => {
             this.log(`Bot ready: ${JSON.stringify(data)}`);
             this.setupMediaTracks();
+            void this.requestInspectorInfo();
+          },
+          onServerMessage: (data: any) => {
+            if (data?.type === 'pipeline-event') this.inspector?.handle(data);
           },
           onUserStartedSpeaking: () => {
             if (this.currentUserMessage !== '') {
@@ -273,6 +314,7 @@ class WebsocketClientApp {
             }
           },
           onUserTranscript: (data) => {
+            this.inspector?.userTranscript(data.text, !!data.final);
             if (!data.final) {
               return;
             }
@@ -288,6 +330,7 @@ class WebsocketClientApp {
             console.log(`User: ${data.text}`);
           },
           onBotTranscript: (data) => {
+            this.inspector?.agentTranscript(data.text);
             // If no current element exists, create one (fallback in case BOT_LLM_STARTED didn't fire)
             if (!this.currentBotMessageElement) {
               this.currentBotMessage = '';
@@ -305,6 +348,7 @@ class WebsocketClientApp {
             }
           },
           onBotLlmStarted: () => {
+            this.inspector?.agentStarted();
             // Only create a new bot message element if the current one has content
             if (this.currentBotMessage !== '') {
               this.currentBotMessage = '';
@@ -579,6 +623,7 @@ class WebsocketClientApp {
       const result = await this.rtviClient.sendClientRequest('reset', {});
 
       if (result) {
+        this.inspector?.clear();
         this.log('Conversation context reset successfully');
       } else {
         this.log('Failed to reset conversation context');
