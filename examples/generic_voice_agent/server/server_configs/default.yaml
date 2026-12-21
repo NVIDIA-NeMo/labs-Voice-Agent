@@ -86,8 +86,8 @@ tts:
     - "*"
     - "<unk>"
 
-# Optional pipeline inspector in the web client: live transcript, turn timeline with response
-# times, and tool calls. Refer to docs/build-voice-agents/extend/protocols/client-protocol.md.
+# Add model details, a turn timeline, and tool calls to the web client's live transcript.
+# Refer to docs/build-voice-agents/extend/protocols/client-protocol.md.
 inspector:
   enabled: false
 

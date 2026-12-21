@@ -169,8 +169,8 @@ async def run_bot_websocket(host: str, port: int):
                 "browser.enabled is true but llm.enable_tool_calling is false; browser tools are not registered."
             )
 
-    # Optional ``inspector:`` block. When enabled, the server reports pipeline events and the
-    # web client draws them: transcript, turn timeline, response times, and tool calls.
+    # The optional inspector adds model details, turn timing, and tool calls to the web client.
+    # The transcript uses standard RTVI messages with either setting.
     event_observer = None
     if (server_config.get("inspector") or {}).get("enabled", False):
         turn_config = server_config.get("turn_taking") or {}

@@ -21,7 +21,8 @@ import {
 import {
   WebSocketTransport
 } from "@pipecat-ai/websocket-transport";
-import { Inspector, applyLayout, restoreLayout, setConnected } from './inspector';
+import { Inspector, setConnected } from './inspector';
+import './style.css';
 import './inspector.css';
 
 class WebsocketClientApp {
@@ -49,7 +50,7 @@ class WebsocketClientApp {
   private currentUserMessage: string = '';
   /** ISO time for the active user row (set when the row is pre-allocated). */
   private currentUserUtteranceIso: string = '';
-  /** Pipeline inspector; shown when the server answers the "pipeline-info" request. */
+  /** Live transcript with optional server-provided pipeline details. */
   private inspector: Inspector | null = null;
 
   // Server configurations
@@ -78,34 +79,24 @@ class WebsocketClientApp {
 
     const inspectorRoot = document.getElementById('inspector');
     if (inspectorRoot) this.inspector = new Inspector(inspectorRoot);
-    // Keep the layout of the last session until the server answers again.
-    restoreLayout(document.body, localStorage);
-    // "l" shows or hides the debug log under the inspector.
+    const debugPanel = document.querySelector<HTMLDetailsElement>('.debug-panel');
     window.addEventListener('keydown', (event) => {
-      if (event.key === 'l' && !event.metaKey && !event.ctrlKey && !event.altKey) {
-        document.body.classList.toggle('show-log');
+      if (debugPanel && event.key === 'l' && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        debugPanel.open = !debugPanel.open;
       }
+    });
+    debugPanel?.addEventListener('toggle', () => {
+      if (debugPanel.open && this.debugLog) this.debugLog.scrollTop = this.debugLog.scrollHeight;
     });
   }
 
-  /**
-   * Ask the server what the pipeline is made of. The inspector shows only when the server
-   * reports pipeline events (`inspector.enabled` in the server config); otherwise the client
-   * keeps its plain layout.
-   */
+  /** Older servers may not support pipeline-info. Their RTVI transcripts still work. */
   private async requestInspectorInfo(): Promise<void> {
-    if (!this.rtviClient || !this.inspector) return;
-    let info: any = null;
-    try {
-      const result: any = await this.rtviClient.sendClientRequest('pipeline-info', {});
-      info = result?.d ?? result;
-    } catch {
-      info = null; // a server without the request answers with an error
-    }
-    const enabled = !!info && typeof info === 'object' && info.enabled === true;
-    if (enabled) this.inspector.hello(info);
-    else this.inspector.disable();
-    applyLayout(document.body, localStorage, enabled);
+    const client = this.rtviClient;
+    if (!client || !this.inspector) return;
+    const result: any = await client.sendClientRequest('pipeline-info', {}).catch(() => null);
+    const info = result?.d ?? result;
+    if (client === this.rtviClient && info?.enabled === true) this.inspector.hello(info);
   }
 
   /**
@@ -265,6 +256,7 @@ class WebsocketClientApp {
         enableCam: false,
         callbacks: {
           onConnected: () => {
+            this.inspector?.beginSession();
             this.updateStatus('Connected');
             if (this.connectBtn) this.connectBtn.disabled = true;
             if (this.disconnectBtn) this.disconnectBtn.disabled = false;

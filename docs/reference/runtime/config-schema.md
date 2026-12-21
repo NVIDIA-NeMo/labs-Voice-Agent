@@ -350,7 +350,7 @@ Optional pipeline events for the web client, read by `examples/generic_voice_age
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `enabled` | bool | `false` | Report pipeline events to the client, which then shows the inspector |
+| `enabled` | bool | `false` | Send model details, turn timing, and tool calls to the client. The live transcript works with either setting. |
 
 ## Related
 

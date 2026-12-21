@@ -1,94 +1,7 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
- *
- * Pipeline inspector theme. Applies only when <body class="inspector">.
  */
-body.inspector {
-  --bg: #0d1117;
-  --panel: #151b23;
-  --panel-2: #1b222c;
-  --line: #2a323d;
-  --text: #e6edf3;
-  --muted: #8b96a5;
-  --asr: #008564;
-  --asr-bright: #2bd4a4;
-  --llm: #087d68;
-  --tts: #196d9f;
-  --tts-bright: #5bb6ea;
-  --tool: #76b900;
-  --ignored: #6b7480;
-  --barge: #f0524b;
-  --amber: #e3a23c;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  margin: 0;
-  padding: 14px 16px;
-  height: 100vh;
-  box-sizing: border-box;
-  overflow: hidden;
-  background: var(--bg);
-  color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-}
-#inspector { display: none; }
-body.inspector #inspector { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
-body.inspector .container { max-width: none; height: 100%; display: flex; flex-direction: column; gap: 12px; }
-body.inspector .debug-panel { display: none; }
-/* The server selector stays reachable until a connection is up. */
-body.inspector.connected .server-selection { display: none; }
-body.inspector .server-selection { margin: 0; }
-body.inspector .server-selection label { color: var(--muted); font-size: 12px; font-weight: 500; }
-body.inspector .server-selection select {
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel-2);
-  color: var(--text);
-  font-size: 12px;
-}
-body.inspector.show-log .debug-panel { display: block; background: var(--panel); color: var(--muted); padding: 10px; }
-body.inspector.show-log #debug-log { height: 160px; background: #0a0d12; }
-
-/* ---- header ---- */
-body.inspector .status-bar {
-  margin: 0;
-  padding: 8px 12px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  gap: 12px;
-}
-body.inspector .status-bar::before {
-  content: "NeMo Voice Agent";
-  font-weight: 700;
-  font-size: 17px;
-  letter-spacing: 0.01em;
-  padding-left: 24px;
-  background: linear-gradient(#76b900, #76b900) left center / 14px 14px no-repeat;
-}
-body.inspector .status { color: var(--muted); font-size: 13px; margin-right: auto; }
-body.inspector #connection-status { color: var(--asr-bright); font-weight: 600; }
-body.inspector .controls button {
-  padding: 5px 12px;
-  margin-left: 6px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel-2) !important;
-  color: var(--text) !important;
-  font-size: 12px;
-}
-body.inspector .controls button:disabled { opacity: 0.35; }
-body.inspector .volume-indicator {
-  margin: 0;
-  padding: 0 4px;
-  background: none;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--muted);
-}
-body.inspector .volume-label { min-width: 0; font-weight: 500; }
-body.inspector .volume-bar-container { height: 5px; background: var(--panel-2); }
-body.inspector .volume-text { font-family: var(--mono); font-weight: 400; font-size: 11px; }
 
 /* ---- pipeline strip ---- */
 .insp-pipeline { display: flex; align-items: stretch; gap: 6px; }
@@ -236,3 +149,33 @@ body.inspector .volume-text { font-family: var(--mono); font-weight: 400; font-s
 .insp-cancelled .insp-tool-ms, .insp-cancelled .insp-tool-name { color: var(--ignored); }
 .insp-running .insp-tool-ms { animation: insp-blink 0.8s steps(2) infinite; }
 .insp-pipeline [hidden] { display: none; }
+
+/* The transcript stays in place when the server adds the pipeline panels. */
+.insp-text { overflow-wrap: anywhere; }
+.insp-transcript:empty {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+.insp-transcript:empty::after { content: "Connect to start a conversation"; }
+.connected .insp-transcript:empty::after { content: "Your conversation will appear here"; }
+#inspector:not(.has-events) .insp-transcript:empty::before {
+  content: "";
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: #1e2e25 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='%2391ce2a' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M4 14v4m5-9v14m5-19v24m5-17v10m5-14v18m5-12v6'/%3E%3C/svg%3E") center / 32px no-repeat;
+}
+@media (max-width: 760px) {
+  #inspector.has-events { flex-basis: 675px; }
+  .insp-pipeline { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .insp-arrow { display: none; }
+  .insp-line { gap: 6px; font-size: 14px; }
+  .insp-who { min-width: 0; }
+  .insp-row { grid-template-columns: minmax(0, 1fr) 80px; gap: 6px; }
+  .insp-latency-value { font-size: 18px; }
+  .insp-panel h2 { flex-wrap: wrap; gap: 4px; }
+}
