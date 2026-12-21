@@ -124,20 +124,18 @@ proxies `/connect` to `http://0.0.0.0:7860`. The demo page has a **Server** drop
 
 ## Pipeline Inspector
 
-The browser client can draw what the pipeline is doing while you talk. Set `inspector.enabled: true` in the
-server config and reconnect. The page then shows four panels:
+The browser client uses a dark theme and always shows the session controls and **Live transcript**.
+If the server sends speaker tags, the transcript labels each speaker's words, even within a turn.
+Select **Debug Info** or press `l` to show or hide the log. The **Server** dropdown is available while disconnected.
 
-- **Pipeline strip:** the ASR, diarization, end-of-turn, LLM, and TTS models and the registered tools. A stage
-  lights up while it works.
-- **Live transcript:** user and agent text, with ignored backchannels and barge-ins marked. When the speaker
-  changes inside a turn, each part carries the label of its speaker.
-- **Turn timeline:** one row for each user turn, with the user speech, every end-of-turn check, the tool calls,
-  and the agent audio on a shared time axis. The number on the right is the response time of the turn, and
-  the header shows the median.
-- **Tool calls:** every call with its main arguments, its duration, and whether it succeeded.
+The inspector is off by default. To enable it, set `inspector.enabled: true` in the server config,
+restart the server, and reconnect. The inspector marks ignored backchannels and interruptions in
+the transcript and adds three views.
 
-With `inspector.enabled: false`, which is the default, the page keeps its plain layout. Press `l` to show or
-hide the debug log under the inspector. The **Server** dropdown stays visible until a connection is up.
+- The **pipeline strip** lists the models and registered tools. Each stage lights up while it works.
+- The **Turn timeline** shows speech, end-of-turn checks, tool calls, and agent audio on a shared time axis.
+  Each row shows the response time for one turn. The header shows the median.
+- The **Tool calls** panel shows each call's main arguments, duration, and outcome.
 
 ### How It Works
 
@@ -164,8 +162,9 @@ not distort the timeline.
 | `tool.end` | `id`, `name`, `ms`, `ok`, optional `error`, `cancelled`, `browser` | The call returned, failed, or was cancelled by an interruption. `ok` is false for a result with an `error` entry, for `success: false`, and for a missing result, which is what a timeout produces |
 | `bot.start`, `bot.stop` | none | The agent audio started or stopped |
 
-After `bot-ready`, the client sends the `pipeline-info` request. The reply names the models and the tools, and
-`enabled` tells the client whether to show the inspector.
+After `bot-ready`, the client sends the `pipeline-info` request. When the inspector is enabled, the reply
+names the models and tools. If the server returns `{"enabled": false}` or does not support the request,
+the client still displays the transcript from standard RTVI messages.
 
 `PipelineEventObserver` extends the `RTVIObserver` of the project. To report events from your own server, pass
 it to the `observers` of the pipeline worker in place of the `RTVIObserver`, not next to it,
@@ -189,7 +188,8 @@ wiring.
 
 ### Client Tests
 
-The inspector has regression tests that run in Node.js with jsdom:
+The client tests use Vitest and jsdom. Use Node.js 24 to meet the requirements of both the client
+and its test dependencies.
 
 ```bash
 cd examples/generic_voice_agent/client

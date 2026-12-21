@@ -35,13 +35,12 @@ interface Turn {
   segments: Segment[];
   /** Transcript and tool log entries of this turn: agent replies, notes, tool calls. */
   nodes: HTMLElement[];
-  /** The connection dropped during or after this turn. Later events do not touch it. */
+  /** Closed on disconnect or by a final transcript when no pipeline events are available. */
   ended: boolean;
 }
 
 /** Turns kept on the page. Older turns leave with their transcript and tool entries. */
 export const MAX_TURNS = 40;
-const LAYOUT_KEY = 'nemo-inspector';
 
 /**
  * Split a transcript into what each speaker said. With diarization, one transcript can carry
@@ -66,18 +65,6 @@ export function parseSegments(raw: string): Segment[] {
   }
   add(raw.slice(from));
   return segments;
-}
-
-/** On page load: keep the layout of the last session until the server answers again. */
-export function restoreLayout(body: HTMLElement, storage: Storage): void {
-  body.classList.toggle('inspector', storage.getItem(LAYOUT_KEY) === '1');
-}
-
-/** The server said whether it reports pipeline events. */
-export function applyLayout(body: HTMLElement, storage: Storage, enabled: boolean): void {
-  body.classList.toggle('inspector', enabled);
-  if (enabled) storage.setItem(LAYOUT_KEY, '1');
-  else storage.removeItem(LAYOUT_KEY);
 }
 
 /**
@@ -125,8 +112,10 @@ export class Inspector {
   private redrawAll = false;
   /** Entries shown before the first turn, such as the greeting. They leave with the first expired turn. */
   private unowned: HTMLElement[] = [];
-  /** Set by the server's reply; until then, and on a server without events, nothing is drawn. */
-  private active = false;
+  /** Only the optional panels depend on pipeline events. */
+  private get active(): boolean {
+    return this.root.classList.contains('has-events');
+  }
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -152,6 +141,8 @@ export class Inspector {
     const transcriptBox = el('section', 'insp-panel insp-transcript-panel');
     transcriptBox.append(el('h2', '', 'Live transcript'));
     this.transcript = el('div', 'insp-transcript');
+    this.transcript.setAttribute('role', 'log');
+    this.transcript.setAttribute('aria-label', 'Live transcript');
     transcriptBox.append(this.transcript);
 
     const timelineBox = el('section', 'insp-panel insp-timeline-panel');
@@ -181,7 +172,7 @@ export class Inspector {
 
   /** Pipeline description from the server's reply to "pipeline-info". */
   public hello(info: Record<string, any>): void {
-    this.active = true;
+    this.root.classList.add('has-events');
     const eotNames: Record<string, string> = {
       smart_turn_v3: 'Smart Turn v3', vad: 'ASR + VAD', speech_timeout: 'speech timeout',
     };
@@ -209,10 +200,10 @@ export class Inspector {
     if (toolChip) toolChip.title = toolNames.join(', ');
   }
 
-  /** The server does not report pipeline events. */
-  public disable(): void {
-    this.active = false;
-    this.clear();
+  /** Start every connection in transcript mode until the server confirms event support. */
+  public beginSession(): void {
+    this.root.classList.remove('has-events');
+    this.clockOffset = null;
   }
 
   /**
@@ -220,7 +211,6 @@ export class Inspector {
    * events of the next session start new rows instead of continuing these.
    */
   public disconnected(): void {
-    if (!this.active) return;
     const now = this.now();
     this.pending = null;
     this.botSpeaking = false;
@@ -239,7 +229,7 @@ export class Inspector {
     });
     // A turn that got neither words nor an answer leaves no row.
     this.turns.filter((x) => !x.decision && !x.text && !x.tools.length && !x.agent.length).forEach((x) => this.dropTurn(x));
-    this.schedule();
+    if (this.active) this.schedule();
   }
 
   /** No stage is working: stop the chip timers and switch every chip off. */
@@ -274,14 +264,15 @@ export class Inspector {
    * "<speaker_1>" when diarization is on. A final transcript replaces both.
    */
   public userTranscript(raw: string, final: boolean): void {
-    if (!this.active) return;
-    if (/^\(.*\)$/.test(raw.trim())) return; // an ignored backchannel; drawn from its own event
+    if (this.active && /^\(.*\)$/.test(raw.trim())) return; // drawn from the backchannel event
     const tagged = parseSegments(raw);
     const tag = tagged.some((segment) => segment.speaker !== null);
     const body = raw.replace(/<speaker_\d+>\s*/g, '');
     if (!body.trim()) return;
-    this.pulse('asr');
-    if (tag) this.pulse('diar');
+    if (this.active) {
+      this.pulse('asr');
+      if (tag) this.pulse('diar');
+    }
     let turn: Turn;
     if (final) {
       if (this.pending) this.promote();
@@ -292,6 +283,7 @@ export class Inspector {
       turn.text = body.trim();
       turn.segments = tagged;
       turn.finalized = true;
+      if (!this.active) turn.ended = true;
     } else {
       turn = this.pending ?? this.listeningTurn(true)!;
       // Without diarization the running text carries no tag. It is then told apart from a
@@ -305,7 +297,7 @@ export class Inspector {
     }
     if (tag) turn.speaker = tagged.find((segment) => segment.speaker !== null)!.speaker;
     if (turn !== this.pending) this.showBubble(turn);
-    this.schedule();
+    if (this.active) this.schedule();
   }
 
   private showBubble(turn: Turn): void {
@@ -357,7 +349,7 @@ export class Inspector {
   }
 
   public agentTranscript(text: string): void {
-    if (!this.active || !text) return;
+    if (!text) return;
     if (!this.agentBubble) {
       this.agentBubble = el('div', 'insp-line insp-agent');
       this.agentBubble.append(el('span', 'insp-who', 'Agent'), el('span', 'insp-text'));
@@ -572,7 +564,7 @@ export class Inspector {
     if (this.agentBubble && !this.agentBubble.isConnected) this.agentBubble = null;
   }
 
-  /** The turn the user is still speaking in (no end-of-turn decision yet). */
+  /** The turn the user is still speaking in. */
   private listeningTurn(create: boolean): Turn | null {
     const last = this.turns[this.turns.length - 1];
     if (last && !last.decision && !last.ended) return last;

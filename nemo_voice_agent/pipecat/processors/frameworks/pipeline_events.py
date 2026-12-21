@@ -292,7 +292,7 @@ def create_pipeline_info_action(observer: PipelineEventObserver | None):
 
     The client asks once after it connects. With an observer, the reply describes the
     pipeline and the client shows the inspector. Without one, the reply is
-    ``{"enabled": false}`` and the client keeps its plain layout.
+    ``{"enabled": false}`` and the client still displays the standard RTVI transcript.
     """
 
     async def handler(rtvi_processor: RTVIProcessor, arguments: dict[str, Any]) -> dict:

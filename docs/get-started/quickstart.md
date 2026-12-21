@@ -172,7 +172,7 @@ server in `examples/generic_voice_agent/client/vite.config.js` already binds `0.
 
 ## Controls
 
-Use the browser controls to manage the active session and inspect its state:
+Use the browser controls to manage the active session and inspect its state.
 
 | Control | Effect |
 | --- | --- |
@@ -180,8 +180,9 @@ Use the browser controls to manage the active session and inspect its state:
 | **Mute** | Toggle the local microphone track. No audio reaches the server while muted. |
 | **Reset** | Start a fresh conversation on the same connection. The agent stops its current reply and greets you again using the configured system prompt. The server also resets its speech services and learns speaker identities again. |
 | **Microphone Volume** bar | View the local input level from a browser `AnalyserNode`. Use it to confirm that the microphone is active. |
-| **Debug Info** panel | View a timestamped log with user transcripts in blue and bot responses in green. |
-| **Pipeline inspector** | With `inspector.enabled: true` in the server config, view the live transcript, a timeline of every turn with its response time, and the tool calls. Refer to [Pipeline Inspector](../build-voice-agents/extend/protocols/client-protocol.md#pipeline-inspector). |
+| **Live transcript** | Follow your conversation with the agent. The transcript is available by default. |
+| **Debug Info** | Select **Debug Info** or press `l` to show or hide the timestamped log. |
+| **Pipeline inspector** | Set `inspector.enabled: true` in the server config to add model details, a turn timeline with response times, and tool calls. Refer to [Pipeline Inspector](../build-voice-agents/extend/protocols/client-protocol.md#pipeline-inspector). |
 
 ## Next Steps
 

@@ -10,9 +10,11 @@ import { resolve } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Inspector, MAX_TURNS, applyLayout, parseSegments, restoreLayout, setConnected } from './inspector';
+import { Inspector, MAX_TURNS, parseSegments, setConnected } from './inspector';
 
-const inspectorCss = readFileSync(resolve(__dirname, 'inspector.css'), 'utf8');
+const style = document.createElement('style');
+style.textContent = readFileSync(resolve(__dirname, 'style.css'), 'utf8');
+document.head.append(style);
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 function mount(): { inspector: Inspector; root: HTMLElement } {
@@ -266,45 +268,78 @@ describe('interrupted sessions', () => {
   });
 });
 
-describe('saved layout', () => {
+describe('shared client layout', () => {
   beforeEach(() => {
-    localStorage.clear();
     document.body.className = '';
-    document.body.innerHTML = '<div class="server-selection"><select id="server-select"></select></div>';
+    document.body.innerHTML = '<div class="server-selection"></div><div id="inspector"></div>';
   });
 
-  // jsdom does not compute the cascade, so the rules of inspector.css are matched by hand:
-  // the selector is hidden when a rule that sets "display: none" matches it.
-  const hidingRules = Array.from(inspectorCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g))
-    .filter(([, , declarations]) => /display:\s*none/.test(declarations))
-    .flatMap(([, selectors]) => selectors.split(',').map((selector) => selector.trim()))
-    .filter((selector) => !selector.includes('::') && !selector.startsWith('@'));
-  const selectorDisplay = () => {
+  it('shows the transcript immediately and only adds details when enabled', () => {
+    const root = document.getElementById('inspector')!;
+    const inspector = new Inspector(root);
+    const visible = (selector: string) => getComputedStyle(root.querySelector(selector)!).display !== 'none';
+    const panels = ['.insp-pipeline', '.insp-timeline-panel', '.insp-tools-panel'];
+    expect(visible('.insp-transcript-panel')).toBe(true);
+    expect(panels.some(visible)).toBe(false);
+    inspector.agentTranscript('Welcome!');
+    inspector.handle({ type: 'pipeline-event', event: 'tool.start', t: 1, name: 'tool_hidden', id: '1' });
+    expect(root.querySelector('.insp-tool-line')).toBeNull();
+
+    inspector.hello({ enabled: true, tools: ['tool_search'] });
+    expect(panels.every(visible)).toBe(true);
+    inspector.disconnected();
+    inspector.beginSession();
+    expect(panels.some(visible)).toBe(false);
+    expect(visible('.insp-transcript-panel')).toBe(true);
+    expect(root.querySelector('.insp-transcript')!.textContent).toContain('Welcome!');
+  });
+
+  it('separates turns and preserves speaker labels without pipeline events', () => {
+    const root = document.getElementById('inspector')!;
+    const inspector = new Inspector(root);
+    inspector.userTranscript('preliminary', false);
+    inspector.userTranscript('<speaker_1> hello <speaker_2> there', true);
+    inspector.agentTranscript('Hi');
+    inspector.agentTranscript('everyone');
+    inspector.userTranscript('another question', true);
+    const labels = Array.from(root.querySelectorAll('.insp-who'), label => label.textContent);
+    const lines = Array.from(root.querySelectorAll('.insp-text'), line => line.textContent);
+    expect(labels).toEqual(['Speaker 1', 'Speaker 2', 'Agent', 'User']);
+    expect(lines).toEqual(['hello Speaker 2 there', 'Hi everyone', 'another question']);
+    expect(root.querySelector('.insp-row')).toBeNull();
+    inspector.clear();
+    expect(root.querySelector('.insp-line')).toBeNull();
+  });
+
+  it('keeps a completed turn when pipeline-info arrives late', () => {
+    const root = document.getElementById('inspector')!;
+    const inspector = new Inspector(root);
+    inspector.userTranscript('before', true);
+    inspector.hello({ enabled: true });
+    inspector.handle({ type: 'pipeline-event', event: 'vad.start', t: 1 });
+    inspector.userTranscript('after', true);
+    inspector.handle({ type: 'pipeline-event', event: 'eot.decision', t: 2 });
+    expect(Array.from(root.querySelectorAll('.insp-text'), node => node.textContent)).toEqual(['before', 'after']);
+  });
+
+  it('bounds transcript history even when the server never answers pipeline-info', () => {
+    const root = document.getElementById('inspector')!;
+    const inspector = new Inspector(root);
+    for (let i = 0; i <= MAX_TURNS; i++) {
+      inspector.userTranscript('request ' + i, true);
+      inspector.agentTranscript('reply ' + i);
+    }
+    expect(root.querySelectorAll('.insp-user')).toHaveLength(MAX_TURNS);
+    expect(root.querySelectorAll('.insp-agent')).toHaveLength(MAX_TURNS);
+    expect(root.querySelector('.insp-transcript')!.textContent).not.toContain('reply 0');
+  });
+
+  it('keeps the server selector available whenever disconnected', () => {
     const selector = document.querySelector('.server-selection')!;
-    return hidingRules.some((rule) => selector.matches(rule)) ? 'none' : 'shown';
-  };
-
-  it('keeps the server selector after a reload with the inspector layout saved', () => {
-    applyLayout(document.body, localStorage, true); // an earlier session showed the inspector
-    document.body.className = ''; // reload
-
-    restoreLayout(document.body, localStorage);
-    expect(document.body.classList.contains('inspector')).toBe(true);
-    expect(selectorDisplay()).not.toBe('none'); // disconnected: the user can still choose a server
-
+    expect(getComputedStyle(selector).display).not.toBe('none');
     setConnected(document.body, true);
-    expect(selectorDisplay()).toBe('none');
-
-    setConnected(document.body, false); // disconnected, or the connection failed
-    expect(selectorDisplay()).not.toBe('none');
-  });
-
-  it('forgets the layout when the server reports no events', () => {
-    applyLayout(document.body, localStorage, true);
-    applyLayout(document.body, localStorage, false);
-    expect(document.body.classList.contains('inspector')).toBe(false);
-    document.body.className = '';
-    restoreLayout(document.body, localStorage);
-    expect(document.body.classList.contains('inspector')).toBe(false);
+    expect(getComputedStyle(selector).display).toBe('none');
+    setConnected(document.body, false);
+    expect(getComputedStyle(selector).display).not.toBe('none');
   });
 });

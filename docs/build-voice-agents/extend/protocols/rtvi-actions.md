@@ -46,10 +46,10 @@ result retrieval, and the description of the pipeline for the web client.
 | `apply_sync_delta` | `create_apply_sync_delta_action` | `success` and `errors` | eval bot |
 | `pipeline-info` | `create_pipeline_info_action` | `enabled`, plus the models and tools when enabled | example server |
 
-`examples/generic_voice_agent/server/server.py` registers `reset` and `pipeline-info`, which is all the
-browser client needs. It registers `pipeline-info` whether or not the inspector is on: with
-`inspector.enabled: false` the response is `{"enabled": false}`, and the client keeps its plain layout.
-`pipeline-info` comes from `nemo_voice_agent/pipecat/processors/frameworks/pipeline_events.py`; refer to
+`examples/generic_voice_agent/server/server.py` always registers `reset` and `pipeline-info`.
+With `inspector.enabled: false`, the `pipeline-info` response is `{"enabled": false}`.
+The client still shows the live transcript and session controls.
+For the handler in `nemo_voice_agent/pipecat/processors/frameworks/pipeline_events.py`, refer to
 [Pipeline Inspector](client-protocol.md#pipeline-inspector). `evaluation/bot_server.py` registers the first
 six handlers of the table, because the evaluation bridge drives the full scenario lifecycle over this channel.
 
