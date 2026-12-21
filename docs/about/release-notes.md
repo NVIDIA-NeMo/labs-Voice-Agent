@@ -31,6 +31,7 @@ The following table summarizes the dated project milestones documented on this p
 
 | Date | Highlights |
 | --- | --- |
+| 2026-12-18 | Pipeline inspector, optional browser tools, Smart Turn v3, streaming Magpie audio, and conversation reset fixes |
 | 2026-12-03 | Dory support with vLLM 0.33, speaker handoffs and faster Magpie speech in the Nemotron demo, and fixes for turn-taking, evaluations, and weather reports |
 | 2026-11-03 | Nemotron-3-Diarization is the new default diarization model (eight speakers); NeMo pinned to a NeMo Speech commit; utterance-scoped speaker tags |
 | 2026-11-02 | Nemotron-3.5-Transcribe-30B-A4B offline speech recognition; named turn-taking modes; evaluation auto-retry and conversation-end policy |
@@ -45,6 +46,49 @@ The following table summarizes the dated project milestones documented on this p
 | 2025-10-10 | Kokoro-82M TTS |
 | 2025-10-03 | vLLM serving with automatic Hugging Face fallback |
 | 2025-09-05 | First release |
+
+## 2026-12-18 — Pipeline Inspector, Browser Tools, and Smart Turn v3
+
+Set `inspector.enabled: true` in the example server config and reconnect the web client to open the
+[Pipeline Inspector](../build-voice-agents/extend/protocols/client-protocol.md#pipeline-inspector).
+Follow the live transcript by speaker and trace each reply on the timeline. You can check when the agent
+detects the end of your turn, calls a tool, and sends the first audio. The inspector is off by default.
+[Web client update (#82)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/82)
+
+The optional [browser tools](../build-voice-agents/tools/browser-tools.md) let the agent
+[read webpages (#71)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/71),
+[search the web (#72)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/72), and
+[navigate, click, and type (#73)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/73).
+Browser tools are off by default. With tool calling enabled, set `browser.enabled: true` to enable
+page reading. Add `search` or `interact` to `browser.tools` as needed. You can watch the agent
+interact with a site in a [visible Chrome window (#74)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/74).
+The [example prompt (#75)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/75) asks the agent to
+wait for confirmation before submitting a form or making a purchase.
+
+All four example server presets now use [Smart Turn v3 (#69)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/69)
+to decide whether a pause ends your turn. The local model checks after 200 ms of silence. If the
+utterance sounds incomplete, the agent waits up to another 1.5 seconds for you to continue.
+The [server logs](core-concepts/speech-pipeline/turn-taking.md#measuring-smart-turn-latency) show
+what ended each turn and how long the decision took. NeMo configs that omit `turn_taking.end_of_turn`
+keep voice activity detection (VAD) as the default.
+
+The following changes also affect speech, conversation resets, and evaluations.
+
+- **Example presets.** `default.yaml` now uses Nemotron Speech Streaming and labels speaker changes
+  within a turn. `default_nemotron.yaml` switches from Magpie to Kokoro for speech synthesis.
+- **Speech synthesis.** Magpie's example config sets `stream_opening: true` to enable experimental
+  [streaming for the first segment (#63)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/63)
+  so playback can start before synthesis finishes. The optional `magpie-tn` dependency group supports
+  [text normalization (#65)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/65) for dates and amounts.
+  The [setup guide](core-concepts/speech-pipeline/tts.md#text-normalization) covers Linux ARM64 on NVIDIA DGX Spark.
+  Local TTS models also [strip Markdown (#67)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/67)
+  before speaking.
+- **Group orders.** The [Fast Bites prompt (#64)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/64)
+  tells the agent to track each speaker's order and distinguish individual subtotals from the group total.
+- **Conversation resets.** In the web client, [**Reset** (#66)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/66)
+  interrupts the reply, resets speech services, and triggers a fresh greeting on the same connection.
+  [Evaluation bots (#68)](https://github.com/NVIDIA-NeMo/labs-Voice-Agent/pull/68) clear pending transcript
+  text between scenarios so a previous reply cannot appear in the next transcript.
 
 ## 2026-12-03 — Dory Support, Faster Magpie TTS, Speaker Handoffs, and Turn-Taking Fixes
 

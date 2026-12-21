@@ -106,6 +106,11 @@ See [Evaluate](https://docs.nvidia.com/nemo/labs-voice-agent/evaluate-voice-agen
 
 ## 📅 Latest Updates
 
+- **2026-12-18** — All four example server presets use Smart Turn v3 to decide whether a pause ends
+  your turn. Enable the [pipeline inspector](docs/build-voice-agents/extend/protocols/client-protocol.md#pipeline-inspector)
+  to follow the live transcript, inspect tool calls, and measure time to first audio. Optional
+  [browser tools](docs/build-voice-agents/tools/browser-tools.md) let the agent search the web, read pages,
+  and fill out forms. You can watch the agent interact with a site in a visible Chrome window.
 - **2026-12-03** — Nemotron Labs Dory 1.0 4B NVFP4 supports tool calling and optional thinking in the
   project's vLLM 0.33 environment. The Nemotron demo labels speaker changes within a turn, and Magpie
   can start speaking after the first few words. Recent fixes improve backchannel handling, airline and
